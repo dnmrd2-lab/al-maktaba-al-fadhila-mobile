@@ -34,6 +34,8 @@ import {
 import { supabase } from "../../lib/supabase";
 import { palette } from "../../lib/theme";
 import { buildPdfHtml } from "../../lib/pdf-html";
+import { downloadBookToDevice, getLocalBookInfo, LOCAL_CHUNK_BYTES, readLocalChunkBase64, type LocalBookInfo } from "../../lib/book-cache";
+import { useReaderMarks } from "../../components/marks-ui";
 
 const samplePages = (title: string) => [
   `بسم الله الرحمن الرحيم\n\nالحمد لله رب العالمين، والصلاة والسلام على أشرف الأنبياء والمرسلين، نبينا محمد وعلى آله وصحبه أجمعين، أما بعد:\n\nهذه صفحات تجريبية للعرض فقط من «${title}»، وليست نص الكتاب الأصلي. تُستبدل عند رفع النسخة المعتمدة من الكتاب.`,
@@ -45,7 +47,7 @@ const samplePages = (title: string) => [
 
 
 export default function ReaderScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, page: pageParam } = useLocalSearchParams<{ id: string; page?: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { books, isLoading, canManageBooks } = useApp();
@@ -59,6 +61,12 @@ export default function ReaderScreen() {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [loadingPdf, setLoadingPdf] = useState(true);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  // Offline copy: null until the book is on the device. The reader starts from the cloud on first open,
+  // downloads in the background, then switches to the local copy.
+  const [localBook, setLocalBook] = useState<LocalBookInfo | null>(null);
+  const [localChecked, setLocalChecked] = useState(false);
+  const localFailedRef = useRef(false);
+  const pageRef = useRef(1);
 
   const [detectedTotal, setDetectedTotal] = useState<number | null>(null);
 
@@ -140,10 +148,28 @@ export default function ReaderScreen() {
       return;
     }
 
-    // Direct cloud HTTPS stream - eliminates local base64/file path errors completely on Android WebView
+    // Prefer the copy already on the device; otherwise start from the cloud right away.
+    if (Platform.OS !== "web" && !localFailedRef.current) {
+      const existing = await getLocalBookInfo(book.id);
+      setLocalBook(existing);
+    }
+    setLocalChecked(true);
     setPdfUrl(cloudUrl);
     setLoadingPdf(false);
   }, [book?.id, book?.pdfPath]);
+
+  // First open: download the book in the background, then switch to the local copy.
+  useEffect(() => {
+    if (Platform.OS === "web" || !localChecked || localBook || !pdfUrl || !book?.id || localFailedRef.current) return;
+    let alive = true;
+    const targetId = book.id;
+    void downloadBookToDevice(targetId, pdfUrl).then((info) => {
+      if (alive && info) setLocalBook(info);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [localChecked, localBook, pdfUrl, book?.id]);
 
   useEffect(() => {
     void loadPdfSource();
@@ -215,13 +241,48 @@ export default function ReaderScreen() {
     }
   }, [page, setCurrentPage]);
 
+  const callViewer = useCallback((fn: string, arg?: unknown) => {
+    webViewRef.current?.injectJavaScript(
+      `window.${fn} && window.${fn}(${arg === undefined ? "" : JSON.stringify(arg)}); true;`,
+    );
+  }, []);
+  const marksUi = useReaderMarks(bookId, bookTitle, callViewer);
+
+  // Sends the local file to the page in ~1.5 MB base64 chunks.
+  const feedLocalBook = async () => {
+    if (!localBook || !webViewRef.current) return;
+    try {
+      for (let pos = 0; pos < localBook.size; pos += LOCAL_CHUNK_BYTES) {
+        const len = Math.min(LOCAL_CHUNK_BYTES, localBook.size - pos);
+        const b64 = await readLocalChunkBase64(localBook.uri, pos, len);
+        const last = pos + len >= localBook.size;
+        webViewRef.current?.injectJavaScript(`window.__feed && window.__feed(${JSON.stringify(b64)}, ${last}); true;`);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    } catch {
+      localFailedRef.current = true;
+      if (book?.id) void deleteLocalBookCache(book.id);
+      setLocalBook(null);
+    }
+  };
+
   const handleWebViewMessage = (event: WebViewMessageEvent) => {
     try {
       const data = JSON.parse(event.nativeEvent.data);
-      if (data.type === "pageChange" && typeof data.page === "number") {
+      if (marksUi.handleMessage(data)) return;
+      if (data.type === "needData") {
+        void feedLocalBook();
+      } else if (data.type === "localFailed") {
+        // Local copy is unreadable: drop it and stay on cloud streaming.
+        localFailedRef.current = true;
+        if (book?.id) void deleteLocalBookCache(book.id);
+        setLocalBook(null);
+      } else if (data.type === "pageChange" && typeof data.page === "number") {
+        pageRef.current = data.page;
         setCurrentPage(data.page, false);
       } else if (data.type === "totalLoaded" && typeof data.total === "number") {
         setDetectedTotal(data.total);
+        marksUi.resync();
       } else if (data.type === "zoomChange" && typeof data.zoom === "number") {
         setCurrentZoom(data.zoom);
       } else if (data.type === "toggleControls") {
@@ -342,15 +403,20 @@ export default function ReaderScreen() {
   // Build the WebView HTML ONCE per book with the initial page only.
   // Depending on `page` here used to regenerate the HTML on every page turn,
   // forcing the WebView to reload pdf.js and re-download the whole book.
-  const initialPageRef = useRef<number>(Math.max(1, local.progress[id] ?? 1));
+  const initialPageRef = useRef<number>(Math.max(1, Number(pageParam) || (local.progress[id] ?? 1)));
   useEffect(() => {
-    initialPageRef.current = Math.max(1, local.progress[id] ?? 1);
+    initialPageRef.current = Math.max(1, Number(pageParam) || (local.progress[id] ?? 1));
+    pageRef.current = initialPageRef.current;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+  const localUri = localBook?.uri ?? null;
   const pdfHtml = useMemo(() => {
     if (!pdfUrl) return "";
-    return buildPdfHtml(pdfUrl, initialPageRef.current);
-  }, [pdfUrl]);
+    return buildPdfHtml(pdfUrl, Math.max(1, pageRef.current > 1 ? pageRef.current : initialPageRef.current), {
+      localSize: localBook?.size ?? 0,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdfUrl, localUri]);
 
   // Touch handlers for non-pdf sample text
   const sampleTouchRef = useRef<{ startX: number; startY: number; time: number } | null>(null);
@@ -473,6 +539,16 @@ export default function ReaderScreen() {
 
             {book.pdfPath && pdfUrl ? (
               <>
+                <Pressable
+                  onPress={() => router.push({ pathname: "/marks", params: { bookId: book.id } })}
+                  hitSlop={6}
+                  accessibilityLabel="علاماتي"
+                >
+                  <MaterialCommunityIcons name="marker" size={21} color={palette.white} />
+                </Pressable>
+                <Pressable onPress={marksUi.toggleArea} hitSlop={6} accessibilityLabel="تظليل منطقة (للكتب الممسوحة)">
+                  <MaterialCommunityIcons name="vector-rectangle" size={21} color={marksUi.areaMode ? palette.gold : palette.white} />
+                </Pressable>
                 <Pressable onPress={() => adjustZoom(0.25)} hitSlop={6} accessibilityLabel="تكبير">
                   <MaterialCommunityIcons name="magnify-plus-outline" size={21} color={palette.white} />
                 </Pressable>
@@ -695,6 +771,7 @@ export default function ReaderScreen() {
             </View>
           ) : (
             <WebView
+              key={localUri ? "local" : "cloud"}
               ref={webViewRef}
               originWhitelist={["*"]}
               source={{ html: pdfHtml, baseUrl: "https://localhost" }}
@@ -729,6 +806,8 @@ export default function ReaderScreen() {
           </ScrollView>
         </View>
       )}
+
+      {marksUi.ui}
 
       {/* Page Jump Bar (visible when controls are shown) */}
       {showControls ? (

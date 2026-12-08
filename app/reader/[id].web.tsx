@@ -7,6 +7,7 @@ import { useApp } from "../../lib/app-context";
 import { useLocalLibrary } from "../../lib/local-library";
 import { extractStoragePath } from "../../lib/book-upload";
 import { buildPdfHtml } from "../../lib/pdf-html";
+import { useReaderMarks } from "../../components/marks-ui";
 import {
   startArabicVoiceRecognition,
   stopArabicSpeech,
@@ -20,7 +21,7 @@ import { palette } from "../../lib/theme";
  * bridged via window.postMessage instead of injectJavaScript.
  */
 export default function WebReaderScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, page: pageParam } = useLocalSearchParams<{ id: string; page?: string }>();
   const router = useRouter();
   const { books, isLoading } = useApp();
   const local = useLocalLibrary();
@@ -62,7 +63,7 @@ export default function WebReaderScreen() {
 
   const html = useMemo(() => {
     if (!pdfUrl) return "";
-    return buildPdfHtml(pdfUrl, Math.max(1, local.progress[id] ?? 1));
+    return buildPdfHtml(pdfUrl, Math.max(1, Number(pageParam) || (local.progress[id] ?? 1)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pdfUrl, id]);
 
@@ -74,6 +75,8 @@ export default function WebReaderScreen() {
       // viewer not ready
     }
   }, []);
+
+  const marksUi = useReaderMarks(book?.id, book?.title ?? "", callViewer);
 
   const setCurrentPage = useCallback(
     (requested: number, notifyViewer = true) => {
@@ -93,6 +96,8 @@ export default function WebReaderScreen() {
       try {
         const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
         if (!data || typeof data !== "object") return;
+        if (marksUi.handleMessage(data)) return;
+        if (data.type === "totalLoaded") marksUi.resync();
         if (data.type === "pageChange" && typeof data.page === "number") {
           setCurrentPage(data.page, false);
         } else if (data.type === "totalLoaded" && typeof data.total === "number") {
@@ -112,7 +117,7 @@ export default function WebReaderScreen() {
     };
     window.addEventListener("message", handler);
     return () => window.removeEventListener("message", handler);
-  }, [page, setCurrentPage]);
+  }, [page, setCurrentPage, marksUi.handleMessage, marksUi.resync]);
 
   const executeSearch = (query: string) => {
     if (!query.trim()) {
@@ -173,6 +178,12 @@ export default function WebReaderScreen() {
           <View style={styles.topActions}>
             <Pressable onPress={() => setSearchOpen((v) => !v)} hitSlop={8} accessibilityLabel="بحث داخل الكتاب">
               <MaterialCommunityIcons name="magnify" size={21} color={searchOpen ? palette.gold : palette.white} />
+            </Pressable>
+            <Pressable onPress={() => router.push({ pathname: "/marks", params: { bookId: book.id } })} hitSlop={8} accessibilityLabel="علاماتي">
+              <MaterialCommunityIcons name="marker" size={21} color={palette.white} />
+            </Pressable>
+            <Pressable onPress={marksUi.toggleArea} hitSlop={8} accessibilityLabel="تظليل منطقة">
+              <MaterialCommunityIcons name="vector-rectangle" size={21} color={marksUi.areaMode ? palette.gold : palette.white} />
             </Pressable>
             <Pressable onPress={() => callViewer("changeScale", 0.25)} hitSlop={8} accessibilityLabel="تكبير">
               <MaterialCommunityIcons name="magnify-plus-outline" size={21} color={palette.white} />
@@ -288,6 +299,8 @@ export default function WebReaderScreen() {
             </View>
           )}
         </View>
+
+        {marksUi.ui}
 
         {/* Bottom controls */}
         <View style={styles.controls}>

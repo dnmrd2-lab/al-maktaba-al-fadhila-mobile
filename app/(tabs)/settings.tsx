@@ -1,4 +1,6 @@
-import React from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import { Platform } from "react-native";
+import { clearAllOfflineBooks, getOfflineBooksUsage } from "../../lib/book-cache";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
@@ -11,6 +13,18 @@ export default function SettingsScreen() {
   const router = useRouter();
   const { session, roles, signOut } = useApp();
   const local = useLocalLibrary();
+  const [usage, setUsage] = useState<{ count: number; bytes: number } | null>(null);
+  const refreshUsage = useCallback(() => {
+    if (Platform.OS === "web") return;
+    void getOfflineBooksUsage().then(setUsage);
+  }, []);
+  useEffect(() => {
+    refreshUsage();
+  }, [refreshUsage]);
+  const confirmFreeSpace = () => Alert.alert("تحرير مساحة؟", "ستُحذف نسخ الكتب المحمّلة على الجهاز فقط. تبقى علاماتك وتقدم قراءتك، وتُحمَّل الكتب من جديد عند فتحها.", [
+    { text: "إلغاء", style: "cancel" },
+    { text: "تحرير المساحة", style: "destructive", onPress: () => void clearAllOfflineBooks().then(refreshUsage) },
+  ]);
   const confirmClear = () => Alert.alert("مسح بيانات هذا الجهاز؟", "سيتم حذف المفضلة ومواضع القراءة والعلامات المرجعية المحفوظة محليًا فقط.", [
     { text: "إلغاء", style: "cancel" },
     { text: "مسح البيانات", style: "destructive", onPress: () => void local.clearLocalData() },
@@ -31,6 +45,17 @@ export default function SettingsScreen() {
           <PrimaryButton title={session ? "فتح لوحة الإدارة" : "دخول أعضاء الفريق"} onPress={() => router.push("/admin")} />
           {session ? <Pressable onPress={() => void signOut()} style={styles.linkRow}><MaterialCommunityIcons name="logout" size={19} color={palette.muted} /><Text style={styles.linkText}>تسجيل الخروج</Text></Pressable> : null}
         </View>
+        <View style={styles.panel}>
+          <Text style={styles.panelTitle}>علاماتي</Text>
+          <PrimaryButton title="تظليلاتي وملاحظاتي" icon="marker" onPress={() => router.push("/marks")} />
+        </View>
+        {Platform.OS !== "web" ? (
+          <View style={styles.panel}>
+            <Text style={styles.panelTitle}>الكتب المحمّلة على الجهاز</Text>
+            <View style={styles.noteRow}><MaterialCommunityIcons name="download-outline" size={18} color={palette.gold} /><Text style={styles.noteText}>{usage ? `${usage.count.toLocaleString("ar-EG")} كتب، ${(usage.bytes / 1048576).toFixed(1)} ميغابايت` : "جارٍ الحساب..."}. تُحفظ الكتب عند أول فتح ليكون التصفح أسرع.</Text></View>
+            <Pressable onPress={confirmFreeSpace} style={styles.clearButton}><Text style={styles.clearText}>تحرير مساحة (حذف الكتب المحمّلة)</Text><MaterialCommunityIcons name="broom" size={19} color={palette.danger} /></Pressable>
+          </View>
+        ) : null}
         <View style={styles.panel}>
           <Text style={styles.panelTitle}>بيانات القراءة</Text>
           <View style={styles.noteRow}><MaterialCommunityIcons name="heart-outline" size={18} color={palette.gold} /><Text style={styles.noteText}>المفضلة، التقدم، والعلامات المرجعية محفوظة على هذا الجهاز فقط.</Text></View>

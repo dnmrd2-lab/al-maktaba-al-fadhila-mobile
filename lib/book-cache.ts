@@ -2,7 +2,7 @@ import * as FileSystem from "expo-file-system/legacy";
 
 /**
  * Resolves the directory used for local offline book caching.
- * Uses cacheDirectory (or documentDirectory fallback) with a dedicated "books/" subfolder.
+ * Uses documentDirectory (durable; the OS does not clear it) with cacheDirectory as fallback with a dedicated "books/" subfolder.
  */
 export async function getBookCacheDirectory(): Promise<string | null> {
   if (typeof window !== "undefined" && !("ReactNativeWebView" in window) && typeof navigator !== "undefined" && !navigator.product?.includes?.("ReactNative")) {
@@ -10,7 +10,7 @@ export async function getBookCacheDirectory(): Promise<string | null> {
     return null;
   }
   try {
-    const baseDir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+    const baseDir = FileSystem.documentDirectory || FileSystem.cacheDirectory;
     if (!baseDir) return null;
     const dir = `${baseDir}books/`;
     const info = await FileSystem.getInfoAsync(dir);
@@ -87,6 +87,9 @@ export async function deleteLocalBookCache(bookId: string): Promise<void> {
     if (info?.exists) {
       await FileSystem.deleteAsync(targetFile, { idempotent: true });
     }
+    if (FileSystem.cacheDirectory) {
+      await FileSystem.deleteAsync(`${FileSystem.cacheDirectory}books/${bookId}.pdf`, { idempotent: true }).catch(() => undefined);
+    }
   } catch {
     // Ignore filesystem deletion errors
   }
@@ -162,5 +165,113 @@ export async function ensureValidLocalPdf(
     return { uri: trimmedUrl, isLocal: false };
   } catch {
     return { uri: trimmedUrl, isLocal: false };
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// Offline copies (v1.2): download once, read from the device afterwards.
+// ---------------------------------------------------------------------------
+
+export const LOCAL_CHUNK_BYTES = 1572864; // 1.5 MB, a multiple of 3 so each base64 chunk decodes on its own
+
+export type LocalBookInfo = { uri: string; size: number };
+
+export async function getLocalBookInfo(bookId: string): Promise<LocalBookInfo | null> {
+  if (!bookId) return null;
+  try {
+    const dir = await getBookCacheDirectory();
+    if (!dir) return null;
+    const uri = `${dir}${bookId}.pdf`;
+    const info = await FileSystem.getInfoAsync(uri);
+    if (info.exists && typeof (info as any).size === "number" && (info as any).size >= 1024) {
+      return { uri, size: (info as any).size as number };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Downloads the book to the device. Writes to a temp file first, checks it is a PDF, then renames. Returns null on any failure. */
+export async function downloadBookToDevice(
+  bookId: string,
+  remoteUrl: string,
+  onProgress?: (percent: number) => void,
+): Promise<LocalBookInfo | null> {
+  try {
+    const dir = await getBookCacheDirectory();
+    if (!dir || !remoteUrl) return null;
+    const finalUri = `${dir}${bookId}.pdf`;
+    const tmpUri = `${dir}${bookId}.part`;
+    await FileSystem.deleteAsync(tmpUri, { idempotent: true }).catch(() => undefined);
+    const task = FileSystem.createDownloadResumable(remoteUrl, tmpUri, {}, (p) => {
+      if (onProgress && p.totalBytesExpectedToWrite > 0) {
+        onProgress(Math.min(100, Math.round((p.totalBytesWritten / p.totalBytesExpectedToWrite) * 100)));
+      }
+    });
+    const res = await task.downloadAsync();
+    if (!res || res.status !== 200) {
+      await FileSystem.deleteAsync(tmpUri, { idempotent: true }).catch(() => undefined);
+      return null;
+    }
+    const info: any = await FileSystem.getInfoAsync(tmpUri);
+    if (!info.exists || typeof info.size !== "number" || info.size < 1024) {
+      await FileSystem.deleteAsync(tmpUri, { idempotent: true }).catch(() => undefined);
+      return null;
+    }
+    const head = await FileSystem.readAsStringAsync(tmpUri, {
+      encoding: (FileSystem as any).EncodingType?.Base64 ?? "base64",
+      position: 0,
+      length: 6,
+    });
+    if (!head.startsWith("JVBER")) {
+      // not "%PDF"
+      await FileSystem.deleteAsync(tmpUri, { idempotent: true }).catch(() => undefined);
+      return null;
+    }
+    await FileSystem.deleteAsync(finalUri, { idempotent: true }).catch(() => undefined);
+    await FileSystem.moveAsync({ from: tmpUri, to: finalUri });
+    return { uri: finalUri, size: info.size as number };
+  } catch {
+    return null;
+  }
+}
+
+export async function readLocalChunkBase64(uri: string, position: number, length: number): Promise<string> {
+  return FileSystem.readAsStringAsync(uri, {
+    encoding: (FileSystem as any).EncodingType?.Base64 ?? "base64",
+    position,
+    length,
+  });
+}
+
+/** Total bytes used by downloaded books on this device. */
+export async function getOfflineBooksUsage(): Promise<{ count: number; bytes: number }> {
+  let count = 0;
+  let bytes = 0;
+  const dirs = [FileSystem.documentDirectory, FileSystem.cacheDirectory].filter(Boolean).map((b) => `${b}books/`);
+  for (const dir of dirs) {
+    try {
+      const names = await FileSystem.readDirectoryAsync(dir);
+      for (const name of names) {
+        const info: any = await FileSystem.getInfoAsync(`${dir}${name}`);
+        if (info.exists && typeof info.size === "number") {
+          if (name.endsWith(".pdf")) count += 1;
+          bytes += info.size;
+        }
+      }
+    } catch {
+      // directory missing
+    }
+  }
+  return { count, bytes };
+}
+
+/** Deletes every downloaded book from this device. Reading marks and progress are not touched. */
+export async function clearAllOfflineBooks(): Promise<void> {
+  const dirs = [FileSystem.documentDirectory, FileSystem.cacheDirectory].filter(Boolean).map((b) => `${b}books/`);
+  for (const dir of dirs) {
+    await FileSystem.deleteAsync(dir, { idempotent: true }).catch(() => undefined);
   }
 }

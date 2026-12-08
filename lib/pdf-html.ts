@@ -1,9 +1,19 @@
 // HTML template for the in-app PDF reader (pdf.js inside a WebView/iframe).
 // Shared by the native reader (app/reader/[id].tsx) and the web reader (app/reader/[id].web.tsx).
 
+import { PDFJS_ENGINE, PDFJS_WORKER } from "./pdfjs-bundle";
+
+export type PdfHtmlOptions = {
+  /** When set, the page asks the host for the local file (chunked) instead of streaming pdfUrl. pdfUrl stays as the cloud fallback. */
+  localSize?: number;
+  /** Highlight palette + initial marks (stored as page fractions). */
+  highlights?: unknown[];
+};
+
 export function buildPdfHtml(
   pdfUrl: string,
   initialPage: number,
+  options: PdfHtmlOptions = {},
 ): string {
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -11,7 +21,8 @@ export function buildPdfHtml(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0, minimum-scale=1.0, user-scalable=yes" />
   <title>قارئ الكتاب</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>${PDFJS_ENGINE}</script>
+  <script id="pdf-worker-src" type="text/plain">${PDFJS_WORKER}</script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
     html, body {
@@ -28,6 +39,16 @@ export function buildPdfHtml(
       user-select: none;
       -webkit-user-select: none;
     }
+    #page-box { position: relative; display: block; line-height: 0; direction: ltr; }
+    #hl-layer, #text-layer, #area-layer { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+    #hl-layer { pointer-events: none; z-index: 1; mix-blend-mode: multiply; }
+    .hl-rect { position: absolute; border-radius: 2px; }
+    .hl-note { position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #103629; color: #fff; font-size: 9px; line-height: 14px; text-align: center; }
+    #text-layer { z-index: 2; overflow: hidden; opacity: 1; line-height: 1; -webkit-user-select: text; user-select: text; -webkit-touch-callout: none; }
+    #text-layer span, #text-layer br { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; -webkit-user-select: text; user-select: text; }
+    #text-layer ::selection { background: rgba(0, 90, 200, 0.28); }
+    #area-layer { z-index: 3; display: none; touch-action: none; }
+    #area-box { position: absolute; border: 2px dashed #103629; background: rgba(230, 180, 0, 0.25); display: none; }
     #wrapper {
       display: flex;
       flex-direction: column;
@@ -135,12 +156,20 @@ export function buildPdfHtml(
     <div id="error-box"></div>
     <div id="page-spinner"><div class="mini-spin"></div><span>جارٍ تجهيز الصفحة...</span></div>
     <div id="canvas-container">
-      <canvas id="pdf-render-canvas"></canvas>
+      <div id="page-box">
+        <canvas id="pdf-render-canvas"></canvas>
+        <div id="hl-layer"></div>
+        <div id="text-layer"></div>
+        <div id="area-layer"><div id="area-box"></div></div>
+      </div>
     </div>
   </div>
 
   <script>
     const pdfUrl = ${JSON.stringify(pdfUrl || "")};
+    const localSize = ${Number(options.localSize || 0)};
+    let highlights = ${JSON.stringify(options.highlights || [])};
+    let areaMode = false;
     let currentPage = ${initialPage};
     let pdfDoc = null;
     let pageRendering = false;
@@ -149,8 +178,16 @@ export function buildPdfHtml(
     const canvas = document.getElementById('pdf-render-canvas');
     const ctx = canvas.getContext('2d');
 
+    const CDN_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    function useBundledWorker() {
+      try {
+        const txt = document.getElementById('pdf-worker-src').textContent;
+        pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([txt], { type: 'application/javascript' }));
+        return true;
+      } catch (e) { return false; }
+    }
     if (window.pdfjsLib) {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      if (!useBundledWorker()) pdfjsLib.GlobalWorkerOptions.workerSrc = CDN_WORKER;
     }
 
     function notifyRN(data) {
@@ -244,8 +281,194 @@ export function buildPdfHtml(
         canvas.style.height = entry.cssHeight + 'px';
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.drawImage(img, 0, 0);
+        layoutOverlays(entry.cssWidth, entry.cssHeight);
+        buildTextLayer(currentPage, entry.cssWidth, entry.cssHeight);
+        drawHighlights();
       };
       img.src = entry.dataUrl;
+    }
+
+    // ---------- Overlays: text layer, highlights, area mode ----------
+    const pageBox = document.getElementById('page-box');
+    const hlLayer = document.getElementById('hl-layer');
+    const textLayerEl = document.getElementById('text-layer');
+    const areaLayer = document.getElementById('area-layer');
+    const areaBox = document.getElementById('area-box');
+    let textLayerPage = 0;
+    let textLayerToken = 0;
+
+    function layoutOverlays(w, h) {
+      pageBox.style.width = w + 'px';
+      pageBox.style.height = h + 'px';
+    }
+
+    function buildTextLayer(num, w, h) {
+      textLayerEl.innerHTML = '';
+      textLayerPage = 0;
+      if (!pdfDoc || !pdfjsLib.renderTextLayer) return;
+      const token = ++textLayerToken;
+      pdfDoc.getPage(num).then(function(page) {
+        const layout = computePageLayout(page);
+        return page.getTextContent().then(function(tc) {
+          if (token !== textLayerToken) return;
+          if (!tc.items || tc.items.length === 0) return;
+          textLayerEl.style.width = Math.floor(layout.viewport.width) + 'px';
+          textLayerEl.style.height = Math.floor(layout.viewport.height) + 'px';
+          textLayerEl.style.setProperty('--scale-factor', String(layout.viewport.scale));
+          const task = pdfjsLib.renderTextLayer({ textContentSource: tc, container: textLayerEl, viewport: layout.viewport, textDivs: [] });
+          const done = function() { if (token === textLayerToken) textLayerPage = num; };
+          if (task && task.promise) task.promise.then(done, function() {}); else done();
+        });
+      }).catch(function() {});
+    }
+
+    function pageHighlights(num) {
+      return highlights.filter(function(h) { return h.page === num; });
+    }
+
+    function drawHighlights() {
+      hlLayer.innerHTML = '';
+      const list = pageHighlights(currentPage);
+      list.forEach(function(h) {
+        (h.rects || []).forEach(function(r) {
+          const d = document.createElement('div');
+          d.className = 'hl-rect';
+          d.style.left = (r.x * 100) + '%';
+          d.style.top = (r.y * 100) + '%';
+          d.style.width = (r.w * 100) + '%';
+          d.style.height = (r.h * 100) + '%';
+          d.style.background = h.color;
+          d.style.opacity = '0.5';
+          hlLayer.appendChild(d);
+        });
+        if (h.note && h.rects && h.rects[0]) {
+          const n = document.createElement('div');
+          n.className = 'hl-note';
+          n.textContent = '\u270E';
+          n.style.left = 'calc(' + (h.rects[0].x * 100) + '% - 7px)';
+          n.style.top = 'calc(' + (h.rects[0].y * 100) + '% - 7px)';
+          hlLayer.appendChild(n);
+        }
+      });
+    }
+
+    window.setHighlights = function(list) {
+      highlights = Array.isArray(list) ? list : [];
+      drawHighlights();
+    };
+
+    window.setAreaMode = function(on) {
+      areaMode = !!on;
+      areaLayer.style.display = areaMode ? 'block' : 'none';
+      areaBox.style.display = 'none';
+      textLayerEl.style.pointerEvents = areaMode ? 'none' : 'auto';
+    };
+
+    window.clearSelection = function() {
+      const sel = window.getSelection && window.getSelection();
+      if (sel) sel.removeAllRanges();
+      lastSelKey = '';
+    };
+
+    // Text selection -> fraction rects reported to the host
+    let selTimer = null;
+    let lastSelKey = '';
+    document.addEventListener('selectionchange', function() {
+      clearTimeout(selTimer);
+      selTimer = setTimeout(reportSelection, 300);
+    });
+
+    function reportSelection() {
+      const sel = window.getSelection && window.getSelection();
+      if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !sel.toString().trim()) {
+        if (lastSelKey !== '') { lastSelKey = ''; notifyRN({ type: 'selection', page: currentPage, rects: [], text: '' }); }
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!textLayerEl.contains(range.commonAncestorContainer)) return;
+      const box = pageBox.getBoundingClientRect();
+      if (!box.width || !box.height) return;
+      const rects = [];
+      Array.prototype.forEach.call(range.getClientRects(), function(r) {
+        if (r.width < 1 || r.height < 1) return;
+        if (r.width > box.width * 1.01 && r.height > box.height * 0.9) return;
+        rects.push({
+          x: Math.max(0, (r.left - box.left) / box.width),
+          y: Math.max(0, (r.top - box.top) / box.height),
+          w: Math.min(1, r.width / box.width),
+          h: Math.min(1, r.height / box.height)
+        });
+      });
+      if (!rects.length) return;
+      const text = sel.toString().replace(/\\s+/g, ' ').trim();
+      lastSelKey = text + rects.length;
+      notifyRN({ type: 'selection', page: currentPage, rects: rects, text: text.slice(0, 1500) });
+    }
+
+    // Area rectangle (for scanned books)
+    let areaStart = null;
+    function areaPoint(e) {
+      const t = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e;
+      const box = pageBox.getBoundingClientRect();
+      return {
+        x: Math.min(Math.max((t.clientX - box.left) / box.width, 0), 1),
+        y: Math.min(Math.max((t.clientY - box.top) / box.height, 0), 1)
+      };
+    }
+    function drawAreaBox(a, b) {
+      const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+      areaBox.style.display = 'block';
+      areaBox.style.left = (x * 100) + '%';
+      areaBox.style.top = (y * 100) + '%';
+      areaBox.style.width = (Math.abs(a.x - b.x) * 100) + '%';
+      areaBox.style.height = (Math.abs(a.y - b.y) * 100) + '%';
+    }
+    areaLayer.addEventListener('touchstart', function(e) {
+      if (e.touches.length !== 1) return;
+      areaStart = areaPoint(e);
+      drawAreaBox(areaStart, areaStart);
+    }, { passive: true });
+    areaLayer.addEventListener('touchmove', function(e) {
+      if (!areaStart) return;
+      e.preventDefault();
+      drawAreaBox(areaStart, areaPoint(e));
+    }, { passive: false });
+    areaLayer.addEventListener('touchend', function(e) {
+      if (!areaStart) return;
+      const end = areaPoint(e);
+      const x = Math.min(areaStart.x, end.x), y = Math.min(areaStart.y, end.y);
+      const w = Math.abs(areaStart.x - end.x), h = Math.abs(areaStart.y - end.y);
+      areaStart = null;
+      if (w < 0.03 || h < 0.01) { areaBox.style.display = 'none'; return; }
+      notifyRN({ type: 'selection', page: currentPage, rects: [{ x: x, y: y, w: w, h: h }], text: '', area: true });
+    }, { passive: true });
+    // mouse support for the web build
+    areaLayer.addEventListener('mousedown', function(e) { areaStart = areaPoint(e); drawAreaBox(areaStart, areaStart); });
+    areaLayer.addEventListener('mousemove', function(e) { if (areaStart) drawAreaBox(areaStart, areaPoint(e)); });
+    areaLayer.addEventListener('mouseup', function(e) {
+      if (!areaStart) return;
+      const end = areaPoint(e);
+      const x = Math.min(areaStart.x, end.x), y = Math.min(areaStart.y, end.y);
+      const w = Math.abs(areaStart.x - end.x), h = Math.abs(areaStart.y - end.y);
+      areaStart = null;
+      if (w < 0.03 || h < 0.01) { areaBox.style.display = 'none'; return; }
+      notifyRN({ type: 'selection', page: currentPage, rects: [{ x: x, y: y, w: w, h: h }], text: '', area: true });
+    });
+
+    function hitHighlight(clientX, clientY) {
+      const box = pageBox.getBoundingClientRect();
+      if (!box.width) return null;
+      const fx = (clientX - box.left) / box.width;
+      const fy = (clientY - box.top) / box.height;
+      const list = pageHighlights(currentPage);
+      for (let i = list.length - 1; i >= 0; i--) {
+        const rs = list[i].rects || [];
+        for (let j = 0; j < rs.length; j++) {
+          const r = rs[j];
+          if (fx >= r.x && fx <= r.x + r.w && fy >= r.y && fy <= r.y + r.h) return list[i].id;
+        }
+      }
+      return null;
     }
 
     let prefetchTimer = null;
@@ -253,7 +476,7 @@ export function buildPdfHtml(
       if (prefetchTimer) clearTimeout(prefetchTimer);
       prefetchTimer = setTimeout(function() {
         if (!pdfDoc) return;
-        const targets = [center + 1, center + 2, center - 1].filter(function(p) {
+        const targets = [center + 1, center + 2, center + 3, center - 1, center - 2].filter(function(p) {
           return p >= 1 && p <= pdfDoc.numPages && !pageCache.has(p);
         });
         let i = 0;
@@ -367,7 +590,13 @@ export function buildPdfHtml(
       const deltaY = endY - touchStartY;
       const elapsed = Date.now() - touchStartTime;
 
+      if (areaMode) return;
+      const selNow = window.getSelection && window.getSelection();
+      if (selNow && !selNow.isCollapsed && selNow.toString().trim()) return;
+
       if (Math.abs(deltaX) < 12 && Math.abs(deltaY) < 12 && elapsed < 350) {
+        const hid = hitHighlight(endX, endY);
+        if (hid) { notifyRN({ type: 'highlightTap', id: hid }); return; }
         notifyRN({ type: 'toggleControls' });
         return;
       }
@@ -422,7 +651,7 @@ export function buildPdfHtml(
         notifyRN({ type: 'searchResults', query: query || '', matches: [] });
         return;
       }
-      const normQuery = normalizeWithMap(String(query).trim()).norm.replace(/\s+/g, ' ').trim();
+      const normQuery = normalizeWithMap(String(query).trim()).norm.replace(/\\s+/g, ' ').trim();
       if (!normQuery) {
         notifyRN({ type: 'searchResults', query: '', matches: [] });
         return;
@@ -467,50 +696,109 @@ export function buildPdfHtml(
       }
     };
 
+    function showLoadError(err) {
+      hideLoader();
+      const box = document.getElementById('error-box');
+      if (box) {
+        box.style.display = 'block';
+        const msg = err && err.message ? String(err.message) : '';
+        const isZeroByte = msg.includes('empty') || msg.includes('signature') || msg.includes('Missing PDF');
+        box.innerHTML = '<div style="font-weight:800; font-size:15px; margin-bottom:6px;">تعذر عرض صفحات الكتاب</div>' +
+          '<div style="font-size:12px; line-height:20px; opacity:0.9;">' +
+          (isZeroByte
+            ? 'يبدو أن ملف الـ PDF المرفوع فارغ (0 بايت) أو غير مكتمل على السحابة. يرجى إعادة رفع ملف الكتاب الصالح من لوحة الإدارة.'
+            : (msg || 'تعذر تحميل ملف PDF.')) +
+          '</div>' +
+          '<div id="error-retry-btn" onclick="startLoad()">إعادة المحاولة</div>';
+      }
+      notifyRN({ type: 'error', message: msg || 'load_error' });
+    }
+
+    function onDocReady(pdf, source) {
+      pdfDoc = pdf;
+      hideLoader();
+      notifyRN({ type: 'totalLoaded', total: pdf.numPages, source: source });
+      if (currentPage > pdf.numPages) currentPage = 1;
+      renderPage(currentPage);
+    }
+
+    const baseDoc = {
+      cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/standard_fonts/',
+      disableFontFace: true,
+      enableXfa: false
+    };
+
+    // Cloud streaming (used when there is no local copy, or as the fallback)
+    function loadFromCloud(retryWithCdnWorker) {
+      if (!pdfUrl) { showLoadError(new Error('no_url')); return; }
+      showLoader('جارٍ جلب صفحات الكتاب...');
+      const cfg = Object.assign({ url: pdfUrl, disableAutoFetch: true, disableStream: false, rangeChunkSize: 262144 }, baseDoc);
+      pdfjsLib.getDocument(cfg).promise.then(function(pdf) {
+        onDocReady(pdf, 'cloud');
+      }).catch(function(err) {
+        if (retryWithCdnWorker) {
+          pdfjsLib.GlobalWorkerOptions.workerSrc = CDN_WORKER;
+          loadFromCloud(false);
+          return;
+        }
+        showLoadError(err);
+      });
+    }
+
+    // Local copy fed by the host in ~1.5 MB base64 chunks
+    let feedParts = [];
+    let feedBytes = 0;
+    function b64ToBytes(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    window.__feed = function(b64, isLast) {
+      try {
+        const bytes = b64ToBytes(b64);
+        feedParts.push(bytes);
+        feedBytes += bytes.length;
+        const loaderText = document.getElementById('loader-text');
+        if (loaderText && localSize) loaderText.textContent = 'جارٍ فتح الكتاب من الجهاز... ' + Math.min(99, Math.round(feedBytes / localSize * 100)) + '%';
+        if (!isLast) return;
+        const all = new Uint8Array(feedBytes);
+        let off = 0;
+        for (let i = 0; i < feedParts.length; i++) { all.set(feedParts[i], off); off += feedParts[i].length; }
+        feedParts = [];
+        const cfg = Object.assign({ data: all }, baseDoc);
+        pdfjsLib.getDocument(cfg).promise.then(function(pdf) {
+          onDocReady(pdf, 'local');
+        }).catch(function(err) {
+          notifyRN({ type: 'localFailed', message: err && err.message ? String(err.message) : '' });
+          loadFromCloud(true);
+        });
+      } catch (e) {
+        feedParts = [];
+        notifyRN({ type: 'localFailed', message: String(e && e.message || e) });
+        loadFromCloud(true);
+      }
+    };
+
     function startLoad() {
       if (!window.pdfjsLib) {
         setTimeout(startLoad, 100);
         return;
       }
-
-      showLoader('جارٍ جلب صفحات الكتاب...');
-
-      var docConfig = {
-        url: pdfUrl,
-        cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
-        cMapPacked: true,
-        standardFontDataUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/standard_fonts/',
-        disableFontFace: true,
-        enableXfa: false,
-        disableAutoFetch: true,
-        disableStream: false,
-        rangeChunkSize: 65536
-      };
-
-      const loadingTask = pdfjsLib.getDocument(docConfig);
-
-      loadingTask.promise.then(function(pdf) {
-        pdfDoc = pdf;
-        hideLoader();
-        notifyRN({ type: 'totalLoaded', total: pdf.numPages });
-        if (currentPage > pdf.numPages) currentPage = 1;
-        renderPage(currentPage);
-      }).catch(function(err) {
-        hideLoader();
-        const box = document.getElementById('error-box');
-        if (box) {
-          box.style.display = 'block';
-          const isZeroByte = err && (String(err.message).includes('0') || String(err.message).includes('empty') || String(err.message).includes('signature') || String(err.message).includes('Missing PDF'));
-          box.innerHTML = '<div style="font-weight:800; font-size:15px; margin-bottom:6px;">تعذر عرض صفحات الكتاب</div>' +
-            '<div style="font-size:12px; line-height:20px; opacity:0.9;">' +
-            (isZeroByte
-              ? 'يبدو أن ملف الـ PDF المرفوع فارغ (0 بايت) أو غير مكتمل على السحابة. يرجى إعادة رفع ملف الكتاب الصالح من لوحة الإدارة.'
-              : (err.message || 'تعذر تحميل ملف PDF.')) +
-            '</div>' +
-            '<div id="error-retry-btn" onclick="startLoad()">إعادة المحاولة</div>';
-        }
-        notifyRN({ type: 'error', message: err.message || 'load_error' });
-      });
+      const box = document.getElementById('error-box');
+      if (box) box.style.display = 'none';
+      if (localSize > 0) {
+        showLoader('جارٍ فتح الكتاب من الجهاز...');
+        feedParts = [];
+        feedBytes = 0;
+        notifyRN({ type: 'needData' });
+        // If the host never answers, fall back to the cloud.
+        setTimeout(function() { if (!pdfDoc && feedBytes === 0) loadFromCloud(true); }, 15000);
+      } else {
+        loadFromCloud(true);
+      }
     }
 
     startLoad();

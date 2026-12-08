@@ -5,7 +5,7 @@ def rep(old, new):
     global s
     assert s.count(old) == 1, old
     s = s.replace(old, new)
-rep('versionCode 1\n', 'versionCode 2\n')
+rep('versionCode 1\n', 'versionCode 3\n')
 rep("            keyPassword 'android'\n        }\n    }\n",
     "            keyPassword 'android'\n        }\n        release {\n"
     "            def f = rootProject.file(\"keystore.properties\")\n"
