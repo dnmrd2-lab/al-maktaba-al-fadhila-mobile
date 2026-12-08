@@ -523,6 +523,10 @@ export function buildPdfHtml(
       notifyRN({ type: 'pageChange', page: num });
     }
 
+    function queueRenderPage(num) {
+      if (pageRendering) { pageNumPending = num; } else { renderPage(num); }
+    }
+
     window.goToPage = function(target) {
       const p = parseInt(target, 10);
       if (!isNaN(p) && pdfDoc && p >= 1 && p <= pdfDoc.numPages) {
@@ -605,10 +609,10 @@ export function buildPdfHtml(
         const absX = Math.abs(deltaX);
         const absY = Math.abs(deltaY);
         if (absX > 45 && absX > absY * 1.3) {
-          if (deltaX > 45) {
-            notifyRN({ type: 'nextPage' });
-          } else if (deltaX < -45) {
-            notifyRN({ type: 'prevPage' });
+          // Turn the page right here (no round trip through the app); the app is told via pageChange.
+          if (pdfDoc) {
+            if (deltaX > 45) { window.goToPage(currentPage + 1); }
+            else if (deltaX < -45) { window.goToPage(currentPage - 1); }
           }
         }
       }
