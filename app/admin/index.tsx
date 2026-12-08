@@ -299,10 +299,10 @@ export default function AdminScreen() {
   const choosePdf = async () => {
     setSaveFeedback(null);
     try {
-      const result = await DocumentPicker.getDocumentAsync({ type: "application/pdf", copyToCacheDirectory: true });
+      const result = await DocumentPicker.getDocumentAsync({ type: ["application/pdf", "audio/*", "video/*"], copyToCacheDirectory: true });
       if (!result.canceled) setPdfAsset(result.assets[0]);
     } catch (cause) {
-      setSaveFeedback({ tone: "error", message: cause instanceof Error ? cause.message : "تعذر اختيار ملف PDF. حاول مرة أخرى." });
+      setSaveFeedback({ tone: "error", message: cause instanceof Error ? cause.message : "تعذر اختيار الملف. حاول مرة أخرى." });
     }
   };
 
@@ -353,8 +353,10 @@ export default function AdminScreen() {
 
       if (pdfAsset) {
         if (!session) throw new Error("سجّل الدخول قبل رفع الملفات.");
-        const path = createBookStoragePath();
-        const publicUrl = await uploadLibraryAsset(pdfAsset, path, "application/pdf");
+        const ext = (pdfAsset.name?.split(".").pop() ?? "pdf").toLowerCase().replace(/[^a-z0-9]/g, "") || "pdf";
+        const path = createBookStoragePath(Date.now(), Math.random().toString(36).slice(2, 10), ext);
+        const mime = pdfAsset.mimeType ?? (ext === "pdf" ? "application/pdf" : ext.startsWith("m") || ["mp3","wav","ogg","aac","flac","opus"].includes(ext) ? "audio/*" : "video/*");
+        const publicUrl = await uploadLibraryAsset(pdfAsset, path, mime);
         uploadedPaths.push(path);
         nextPdfPath = publicUrl;
       }
@@ -803,7 +805,7 @@ export default function AdminScreen() {
 
             <View style={{ marginTop: 14 }}>
               <PrimaryButton
-                title={pdfAsset ? `تم اختيار: ${pdfAsset.name}` : editingBook?.pdfPath ? "تغيير ملف PDF المرفوع" : "اختيار ملف PDF للكتاب"}
+                title={pdfAsset ? `تم اختيار: ${pdfAsset.name}` : editingBook?.pdfPath ? "تغيير الملف المرفوع" : "اختيار ملف الكتاب (PDF أو صوت أو فيديو)"}
                 variant="outline"
                 icon="file-pdf-box"
                 onPress={() => void choosePdf()}

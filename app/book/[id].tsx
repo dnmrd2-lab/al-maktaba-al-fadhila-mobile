@@ -6,6 +6,7 @@ import { AppHeader, AppScreen, FeedbackPanel, MetaLine, PrimaryButton } from "..
 import { useApp } from "../../lib/app-context";
 import { useLocalLibrary } from "../../lib/local-library";
 import { formatPages } from "../../lib/library-utils";
+import { getMediaKind } from "../../lib/media-utils";
 import { palette, radius } from "../../lib/theme";
 
 const covers = {
@@ -43,6 +44,8 @@ export default function BookDetailScreen() {
   const folder = folders.find((item) => item.id === book.folderId);
   const savedPage = local.progress[book.id];
   const isFavorite = local.favorites.includes(book.id);
+  const mediaKind = getMediaKind(book.pdfPath);
+  const isMedia = mediaKind !== null;
 
   return (
     <AppScreen>
@@ -73,9 +76,13 @@ export default function BookDetailScreen() {
         {/* Action Row: Reading and Bookmarking */}
         <View style={styles.actionRow}>
           <PrimaryButton
-            title={savedPage ? `متابعة القراءة · ص ${savedPage.toLocaleString("ar-EG")}` : "ابدأ القراءة"}
-            icon="book-open-page-variant"
-            onPress={() => router.push({ pathname: "/reader/[id]", params: { id: book.id } })}
+            title={isMedia ? (mediaKind === "video" ? "مشاهدة الآن" : "استمع الآن") : savedPage ? `متابعة القراءة · ص ${savedPage.toLocaleString("ar-EG")}` : "ابدأ القراءة"}
+            icon={isMedia ? (mediaKind === "video" ? "play-circle-outline" : "music-note-outline") : "book-open-page-variant"}
+            onPress={() =>
+              isMedia
+                ? router.push({ pathname: "/media", params: { play: book.id } })
+                : router.push({ pathname: "/reader/[id]", params: { id: book.id } })
+            }
             style={styles.readButton}
           />
           <PrimaryButton

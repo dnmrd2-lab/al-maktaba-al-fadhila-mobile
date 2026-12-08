@@ -70,6 +70,9 @@ export default function RootLayout() {
               <Stack.Screen name="book/[id]" options={{ animation: "slide_from_left" }} />
               <Stack.Screen name="reader/[id]" options={{ animation: "slide_from_left" }} />
               <Stack.Screen name="admin/index" options={{ animation: "slide_from_left" }} />
+              <Stack.Screen name="media" options={{ animation: "slide_from_left" }} />
+              <Stack.Screen name="prayer" options={{ animation: "slide_from_left" }} />
+              <Stack.Screen name="report" options={{ animation: "slide_from_left" }} />
             </Stack>
             {showSplash ? <BrandSplash /> : null}
           </View>

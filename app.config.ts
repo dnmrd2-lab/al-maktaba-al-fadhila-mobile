@@ -17,7 +17,7 @@ const config: ExpoConfig = {
   name: "تطبيق فضيلة الشيخ عبدالله بن إبراهيم بن عثمان القرعاوي إمام الجامع الكبير (جامع خادم الحرمين الشريفين ببريدة)",
   owner: "dnmrd2s-team",
   slug: "al-qaraawi-library",
-  version: "1.0.0",
+  version: "1.1.0",
   orientation: "default",
   icon: "./assets/images/icon.png",
   scheme: "fadhila-library",
@@ -55,6 +55,19 @@ const config: ExpoConfig = {
         imageWidth: 180,
         resizeMode: "contain",
         backgroundColor: "#103629",
+      },
+    ],
+    [
+      "expo-location",
+      {
+        locationWhenInUsePermission: "نحتاج إلى موقعك لحساب مواقيت الصلاة بدقة لمدينتك.",
+      },
+    ],
+    [
+      "expo-speech-recognition",
+      {
+        microphonePermission: "نحتاج إلى الميكروفون حتى يعمل البحث الصوتي داخل الكتب.",
+        speechRecognitionPermission: "نحتاج إلى إذن التعرف على الكلام حتى يعمل البحث الصوتي داخل الكتب.",
       },
     ],
   ],

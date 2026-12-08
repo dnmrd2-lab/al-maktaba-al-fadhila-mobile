@@ -80,9 +80,11 @@ export async function resolveBookUploadBody(
 export function createBookStoragePath(
   now = Date.now(),
   suffix = Math.random().toString(36).slice(2, 10),
+  extension = "pdf",
 ): string {
   const safeSuffix = suffix.replace(/[^a-zA-Z0-9]/g, "") || "upload";
-  return `files/${now}-${safeSuffix}.pdf`;
+  const safeExt = extension.toLowerCase().replace(/[^a-z0-9]/g, "") || "pdf";
+  return `files/${now}-${safeSuffix}.${safeExt}`;
 }
 
 /**

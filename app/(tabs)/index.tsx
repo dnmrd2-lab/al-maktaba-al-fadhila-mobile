@@ -52,6 +52,22 @@ export default function HomeScreen() {
                 <Text style={styles.heroButtonText}>تصفح المكتبة</Text>
               </Pressable>
             </View>
+            <View style={styles.servicesRow}>
+              <Pressable onPress={() => router.push("/media")} style={({ pressed }) => [styles.serviceCard, pressed && { opacity: 0.8 }]}>
+                <View style={[styles.serviceIcon, { backgroundColor: palette.greenDark }]}>
+                  <MaterialCommunityIcons name="play-circle-outline" size={22} color={palette.gold} />
+                </View>
+                <Text style={styles.serviceTitle}>الصوتيات والمرئيات</Text>
+                <Text style={styles.serviceSub}>دروس ومحاضرات</Text>
+              </Pressable>
+              <Pressable onPress={() => router.push("/prayer")} style={({ pressed }) => [styles.serviceCard, pressed && { opacity: 0.8 }]}>
+                <View style={[styles.serviceIcon, { backgroundColor: "#7A5A18" }]}>
+                  <MaterialCommunityIcons name="mosque" size={22} color={palette.gold} />
+                </View>
+                <Text style={styles.serviceTitle}>مواقيت الصلاة</Text>
+                <Text style={styles.serviceSub}>والتقويم الهجري</Text>
+              </Pressable>
+            </View>
             <View style={styles.statRow}>
               <View style={styles.statCard}><Text style={styles.statValue}>{books.filter((book) => book.published).length.toLocaleString("ar-EG")}</Text><Text style={styles.statLabel}>كتاب متاح</Text></View>
               <View style={styles.statCard}><Text style={styles.statValue}>{folders.length.toLocaleString("ar-EG")}</Text><Text style={styles.statLabel}>تصنيف</Text></View>
@@ -112,6 +128,11 @@ const styles = StyleSheet.create({
   heroButton: { marginTop: 17, backgroundColor: "#E8D8AD", borderRadius: radius.pill, paddingHorizontal: 15, paddingVertical: 10, flexDirection: "row-reverse", alignItems: "center", gap: 6 },
   heroButtonText: { color: palette.greenDark, fontSize: 12, fontWeight: "900" },
   statRow: { flexDirection: "row-reverse", gap: 9, marginHorizontal: 16, marginTop: 12, marginBottom: 12 },
+  servicesRow: { flexDirection: "row-reverse", gap: 9, marginHorizontal: 16, marginTop: 12 },
+  serviceCard: { flex: 1, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 15, paddingVertical: 13, paddingHorizontal: 12, alignItems: "center" },
+  serviceIcon: { width: 42, height: 42, borderRadius: 13, alignItems: "center", justifyContent: "center", marginBottom: 8 },
+  serviceTitle: { color: palette.ink, fontSize: 13, fontWeight: "900" },
+  serviceSub: { color: palette.muted, fontSize: 10, marginTop: 3 },
   statCard: { flex: 1, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 15, paddingVertical: 11, alignItems: "center" },
   statValue: { color: palette.green, fontSize: 18, fontWeight: "900" },
   statLabel: { color: palette.muted, fontSize: 10, marginTop: 2 },

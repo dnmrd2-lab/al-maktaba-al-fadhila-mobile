@@ -36,10 +36,15 @@ export default function SettingsScreen() {
           <View style={styles.noteRow}><MaterialCommunityIcons name="heart-outline" size={18} color={palette.gold} /><Text style={styles.noteText}>المفضلة، التقدم، والعلامات المرجعية محفوظة على هذا الجهاز فقط.</Text></View>
           <Pressable onPress={confirmClear} style={styles.clearButton}><Text style={styles.clearText}>مسح بيانات القراءة المحلية</Text><MaterialCommunityIcons name="delete-outline" size={19} color={palette.danger} /></Pressable>
         </View>
+        <View style={styles.panel}>
+          <Text style={styles.panelTitle}>المساعدة والدعم</Text>
+          <PrimaryButton title="الإبلاغ عن مشكلة أو عطل" icon="tools" onPress={() => router.push("/report")} />
+          <View style={styles.noteRow}><MaterialCommunityIcons name="camera-outline" size={18} color={palette.gold} /><Text style={styles.noteText}>يمكنك إرفاق لقطة شاشة أو تسجيل فيديو مع البلاغ لنوضح المشكلة بدقة.</Text></View>
+        </View>
         <View style={styles.aboutCard}>
           <MaterialCommunityIcons name="book-open-page-variant" size={21} color={palette.gold} />
           <Text style={styles.aboutTitle}>عن التطبيق</Text>
-          <Text style={styles.aboutText}>تطبيق عربي لقراءة الكتب والرسائل العلمية. بعض السجلات في قاعدة البيانات تجريبية، وأي صفحة نصية تجريبية موضحة بذلك داخل القارئ.</Text>
+          <Text style={styles.aboutText}>مكتبة فضيلة الشيخ عبدالله بن إبراهيم القرعاوي بين يديك: كتبه ورسائله العلمية ودروسه الصوتية والمرئية في مكان واحد. اقرأ بلا إعلانات، وابحث بصوتك داخل أي كتاب، وعلّم مواضعك لتعود إليها متى شئت، ومعك مواقيت الصلاة والتقويم الهجري أينما كنت. خُلقت هذه المكتبة لتكون رفيقك في طلب العلم: خفيفة على جهازك، عامرة بما ينفعك.</Text>
         </View>
       </ScrollView>
     </AppScreen>

@@ -1,0 +1,34 @@
+name: Build signed APK
+on:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      EXPO_PUBLIC_SUPABASE_URL: https://shevwsbzkgdguucpbkcl.supabase.co
+      EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_k5c3BJBfG80SeKHKlYHr5A_Ptqp6HQN
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: pnpm/action-setup@v4
+        with: { version: 9.12.0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: CI=1 npx expo prebuild --platform android --no-install
+      - name: Restore signing key
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/fadhila-release.keystore
+          echo "$KEYSTORE_PROPERTIES" > android/keystore.properties
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
+      - name: Wire release signing
+        run: python3 scripts/wire-signing.py
+      - run: cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fadhila-library-v1.1.0-apk
+          path: android/app/build/outputs/apk/release/app-release.apk

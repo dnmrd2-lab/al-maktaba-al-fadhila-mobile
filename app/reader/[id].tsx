@@ -33,6 +33,7 @@ import {
 } from "../../lib/speech-service";
 import { supabase } from "../../lib/supabase";
 import { palette } from "../../lib/theme";
+import { buildPdfHtml } from "../../lib/pdf-html";
 
 const samplePages = (title: string) => [
   `بسم الله الرحمن الرحيم\n\nالحمد لله رب العالمين، والصلاة والسلام على أشرف الأنبياء والمرسلين، نبينا محمد وعلى آله وصحبه أجمعين، أما بعد:\n\nهذه صفحات تجريبية للعرض فقط من «${title}»، وليست نص الكتاب الأصلي. تُستبدل عند رفع النسخة المعتمدة من الكتاب.`,
@@ -42,383 +43,6 @@ const samplePages = (title: string) => [
   "الخاتمة\n\nهذا ما تيسر إيراده، والحمد لله الذي بنعمته تتم الصالحات، وصلى الله وسلم على نبينا محمد وعلى آله وصحبه أجمعين.",
 ];
 
-function buildPdfHtml(
-  pdfUrl: string,
-  initialPage: number,
-): string {
-  return `<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0, minimum-scale=1.0, user-scalable=yes" />
-  <title>قارئ الكتاب</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-    html, body {
-      width: 100%;
-      height: 100%;
-      min-height: 100%;
-      margin: 0;
-      padding: 0;
-      background: #FAF8F5;
-      color: #103629;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Cairo", sans-serif;
-      overflow-x: hidden;
-      overflow-y: auto;
-      user-select: none;
-      -webkit-user-select: none;
-    }
-    #wrapper {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      width: 100%;
-      min-height: 100vh;
-      min-height: 100dvh;
-      padding: 0;
-      margin: 0;
-      background: #FAF8F5;
-    }
-    #canvas-container {
-      width: 100%;
-      min-height: 100vh;
-      min-height: 100dvh;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      touch-action: pan-x pan-y pinch-zoom;
-      position: relative;
-      background: #FAF8F5;
-    }
-    canvas {
-      display: block;
-      box-shadow: 0 4px 20px rgba(0,0,0,0.12);
-      background: #ffffff;
-      max-width: 100%;
-      border-radius: 4px;
-    }
-    #loader {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      margin-top: 80px;
-      color: #103629;
-      font-size: 14px;
-      font-weight: 700;
-      gap: 14px;
-    }
-    .spinner {
-      width: 38px;
-      height: 38px;
-      border: 3px solid rgba(16, 54, 41, 0.2);
-      border-top-color: #103629;
-      border-radius: 50%;
-      animation: spin 0.8s linear infinite;
-    }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    #error-box {
-      display: none;
-      margin: 40px 16px;
-      padding: 20px;
-      background: rgba(192, 57, 43, 0.1);
-      border: 1px solid #c0392b;
-      border-radius: 12px;
-      color: #922b21;
-      text-align: center;
-      font-size: 13px;
-      line-height: 22px;
-    }
-    #error-retry-btn {
-      display: inline-block;
-      margin-top: 12px;
-      padding: 8px 18px;
-      background: #103629;
-      color: #ffffff;
-      border-radius: 8px;
-      font-weight: 700;
-      cursor: pointer;
-    }
-  </style>
-</head>
-<body>
-  <div id="wrapper">
-    <div id="loader">
-      <div class="spinner"></div>
-      <div id="loader-text">جارٍ تحميل صفحات الكتاب وتنسيق الخطوط...</div>
-    </div>
-    <div id="error-box"></div>
-    <div id="canvas-container">
-      <canvas id="pdf-render-canvas"></canvas>
-    </div>
-  </div>
-
-  <script>
-    const pdfUrl = ${JSON.stringify(pdfUrl || "")};
-    let currentPage = ${initialPage};
-    let pdfDoc = null;
-    let pageRendering = false;
-    let pageNumPending = null;
-    let userZoom = 1.0;
-    const canvas = document.getElementById('pdf-render-canvas');
-    const ctx = canvas.getContext('2d');
-
-    if (window.pdfjsLib) {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-    }
-
-    function notifyRN(data) {
-      if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
-        window.ReactNativeWebView.postMessage(JSON.stringify(data));
-      }
-    }
-
-    function showLoader(text) {
-      const loader = document.getElementById('loader');
-      const loaderText = document.getElementById('loader-text');
-      if (loader) loader.style.display = 'flex';
-      if (loaderText && text) loaderText.textContent = text;
-    }
-
-    function hideLoader() {
-      const loader = document.getElementById('loader');
-      if (loader) loader.style.display = 'none';
-    }
-
-    function renderPage(num) {
-      if (!pdfDoc) return;
-      pageRendering = true;
-      showLoader('جارٍ رسم الصفحة ' + num + '...');
-
-      pdfDoc.getPage(num).then(function(page) {
-        const dpr = Math.min(window.devicePixelRatio || 2, 3);
-        const winW = window.innerWidth || document.documentElement.clientWidth || 360;
-        const winH = window.innerHeight || document.documentElement.clientHeight || 640;
-        const unscaledViewport = page.getViewport({ scale: 1.0 });
-
-        let baseScale = (winW - 4) / unscaledViewport.width;
-        if (winW > winH) {
-          const heightFitScale = (winH - 8) / unscaledViewport.height;
-          baseScale = Math.min(baseScale, heightFitScale);
-        }
-
-        const fitScale = Math.max(baseScale * userZoom, 0.35);
-        const viewport = page.getViewport({ scale: fitScale });
-        
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = Math.floor(viewport.width) + 'px';
-        canvas.style.height = Math.floor(viewport.height) + 'px';
-
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-        const renderContext = {
-          canvasContext: ctx,
-          viewport: viewport
-        };
-
-        return page.render(renderContext).promise;
-      }).then(function() {
-        pageRendering = false;
-        hideLoader();
-        if (pageNumPending !== null) {
-          renderPage(pageNumPending);
-          pageNumPending = null;
-        }
-      }).catch(function(err) {
-        pageRendering = false;
-        hideLoader();
-        console.error('Page render error:', err);
-      });
-
-      notifyRN({ type: 'pageChange', page: num });
-    }
-
-    function queueRenderPage(num) {
-      if (pageRendering) {
-        pageNumPending = num;
-      } else {
-        renderPage(num);
-      }
-    }
-
-    window.goToPage = function(target) {
-      const p = parseInt(target, 10);
-      if (!isNaN(p) && pdfDoc && p >= 1 && p <= pdfDoc.numPages) {
-        currentPage = p;
-        queueRenderPage(currentPage);
-      }
-    };
-
-    window.changeScale = function(delta) {
-      userZoom = Math.min(Math.max(userZoom + delta, 0.75), 3.0);
-      notifyRN({ type: 'zoomChange', zoom: userZoom });
-      if (pdfDoc) queueRenderPage(currentPage);
-    };
-
-    window.resetScale = function() {
-      userZoom = 1.0;
-      notifyRN({ type: 'zoomChange', zoom: 1.0 });
-      if (pdfDoc) queueRenderPage(currentPage);
-    };
-
-    let resizeTimer = null;
-    function handleScreenResize() {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(function() {
-        if (pdfDoc && !pageRendering) {
-          renderPage(currentPage);
-        }
-      }, 120);
-    }
-    window.addEventListener('resize', handleScreenResize);
-    window.addEventListener('orientationchange', handleScreenResize);
-
-    // Touch gesture handling: Single touch for swipe and single-tap for controls toggle
-    let touchStartX = 0;
-    let touchStartY = 0;
-    let touchStartTime = 0;
-    let touchCount = 0;
-
-    window.addEventListener('touchstart', function(e) {
-      touchCount = e.touches.length;
-      if (e.touches.length === 1) {
-        touchStartX = e.touches[0].clientX;
-        touchStartY = e.touches[0].clientY;
-        touchStartTime = Date.now();
-      }
-    }, { passive: true });
-
-    window.addEventListener('touchmove', function(e) {
-      if (e.touches.length > 1) {
-        touchCount = e.touches.length;
-      }
-    }, { passive: true });
-
-    window.addEventListener('touchend', function(e) {
-      if (touchCount !== 1 || !e.changedTouches || e.changedTouches.length === 0) {
-        return;
-      }
-
-      const endX = e.changedTouches[0].clientX;
-      const endY = e.changedTouches[0].clientY;
-      const deltaX = endX - touchStartX;
-      const deltaY = endY - touchStartY;
-      const elapsed = Date.now() - touchStartTime;
-
-      if (Math.abs(deltaX) < 12 && Math.abs(deltaY) < 12 && elapsed < 350) {
-        notifyRN({ type: 'toggleControls' });
-        return;
-      }
-
-      if (userZoom <= 1.05 && elapsed < 650) {
-        const absX = Math.abs(deltaX);
-        const absY = Math.abs(deltaY);
-        if (absX > 45 && absX > absY * 1.3) {
-          if (deltaX > 45) {
-            notifyRN({ type: 'nextPage' });
-          } else if (deltaX < -45) {
-            notifyRN({ type: 'prevPage' });
-          }
-        }
-      }
-    }, { passive: true });
-
-    window.searchInPdf = function(query) {
-      if (!pdfDoc || !query) {
-        notifyRN({ type: 'searchResults', query: query || '', matches: [] });
-        return;
-      }
-      const q = String(query).trim().toLowerCase();
-      if (!q) {
-        notifyRN({ type: 'searchResults', query: '', matches: [] });
-        return;
-      }
-      const matches = [];
-      let checked = 0;
-      const total = pdfDoc.numPages;
-      for (let i = 1; i <= total; i++) {
-        (function(pageNum) {
-          pdfDoc.getPage(pageNum).then(function(p) {
-            return p.getTextContent();
-          }).then(function(tc) {
-            const fullText = tc.items.map(function(it) { return it.str; }).join(' ');
-            const lower = fullText.toLowerCase();
-            let pos = lower.indexOf(q);
-            if (pos !== -1) {
-              const start = Math.max(0, pos - 35);
-              const end = Math.min(fullText.length, pos + q.length + 35);
-              const snippet = (start > 0 ? '...' : '') + fullText.substring(start, end).trim() + (end < fullText.length ? '...' : '');
-              matches.push({ page: pageNum, snippet: snippet });
-            }
-            checked++;
-            if (checked === total) {
-              matches.sort(function(a, b) { return a.page - b.page; });
-              notifyRN({ type: 'searchResults', query: query, matches: matches.slice(0, 40) });
-            }
-          }).catch(function() {
-            checked++;
-            if (checked === total) {
-              notifyRN({ type: 'searchResults', query: query, matches: matches });
-            }
-          });
-        })(i);
-      }
-    };
-
-    function startLoad() {
-      if (!window.pdfjsLib) {
-        setTimeout(startLoad, 100);
-        return;
-      }
-
-      showLoader('جارٍ جلب صفحات الكتاب...');
-
-      var docConfig = {
-        url: pdfUrl,
-        cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
-        cMapPacked: true,
-        standardFontDataUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/standard_fonts/',
-        disableFontFace: true,
-        enableXfa: false,
-        disableAutoFetch: true,
-        disableStream: false,
-        rangeChunkSize: 65536
-      };
-
-      const loadingTask = pdfjsLib.getDocument(docConfig);
-
-      loadingTask.promise.then(function(pdf) {
-        pdfDoc = pdf;
-        hideLoader();
-        notifyRN({ type: 'totalLoaded', total: pdf.numPages });
-        if (currentPage > pdf.numPages) currentPage = 1;
-        renderPage(currentPage);
-      }).catch(function(err) {
-        hideLoader();
-        const box = document.getElementById('error-box');
-        if (box) {
-          box.style.display = 'block';
-          const isZeroByte = err && (String(err.message).includes('0') || String(err.message).includes('empty') || String(err.message).includes('signature') || String(err.message).includes('Missing PDF'));
-          box.innerHTML = '<div style="font-weight:800; font-size:15px; margin-bottom:6px;">تعذر عرض صفحات الكتاب</div>' +
-            '<div style="font-size:12px; line-height:20px; opacity:0.9;">' +
-            (isZeroByte
-              ? 'يبدو أن ملف الـ PDF المرفوع فارغ (0 بايت) أو غير مكتمل على السحابة. يرجى إعادة رفع ملف الكتاب الصالح من لوحة الإدارة.'
-              : (err.message || 'تعذر تحميل ملف PDF.')) +
-            '</div>' +
-            '<div id="error-retry-btn" onclick="startLoad()">إعادة المحاولة</div>';
-        }
-        notifyRN({ type: 'error', message: err.message || 'load_error' });
-      });
-    }
-
-    startLoad();
-  </script>
-</body>
-</html>`;
-}
 
 export default function ReaderScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -464,6 +88,8 @@ export default function ReaderScreen() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchResults, setSearchResults] = useState<{ page: number; snippet: string }[]>([]);
+  const [searchProgress, setSearchProgress] = useState<{ checked: number; total: number } | null>(null);
+  const [activeResultIndex, setActiveResultIndex] = useState<number | null>(null);
   const [isVoiceSearching, setIsVoiceSearching] = useState(false);
   const [voiceSearchStatus, setVoiceSearchStatus] = useState<string | null>(null);
 
@@ -606,7 +232,11 @@ export default function ReaderScreen() {
         handlePrevPage();
       } else if (data.type === "searchResults") {
         setSearchLoading(false);
+        setSearchProgress(null);
         setSearchResults(Array.isArray(data.matches) ? data.matches : []);
+        setActiveResultIndex(null);
+      } else if (data.type === "searchProgress" && typeof data.checked === "number") {
+        setSearchProgress({ checked: data.checked, total: typeof data.total === "number" ? data.total : 0 });
       }
     } catch {
       // ignore
@@ -619,6 +249,7 @@ export default function ReaderScreen() {
       return;
     }
     setSearchLoading(true);
+    setSearchProgress(null);
     if (webViewRef.current) {
       const escaped = JSON.stringify(query);
       webViewRef.current.injectJavaScript(`window.searchInPdf && window.searchInPdf(${escaped}); true;`);
@@ -708,10 +339,18 @@ export default function ReaderScreen() {
     }
   };
 
+  // Build the WebView HTML ONCE per book with the initial page only.
+  // Depending on `page` here used to regenerate the HTML on every page turn,
+  // forcing the WebView to reload pdf.js and re-download the whole book.
+  const initialPageRef = useRef<number>(Math.max(1, local.progress[id] ?? 1));
+  useEffect(() => {
+    initialPageRef.current = Math.max(1, local.progress[id] ?? 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
   const pdfHtml = useMemo(() => {
     if (!pdfUrl) return "";
-    return buildPdfHtml(pdfUrl, page);
-  }, [pdfUrl, page]);
+    return buildPdfHtml(pdfUrl, initialPageRef.current);
+  }, [pdfUrl]);
 
   // Touch handlers for non-pdf sample text
   const sampleTouchRef = useRef<{ startX: number; startY: number; time: number } | null>(null);
@@ -769,7 +408,7 @@ export default function ReaderScreen() {
       {!showControls ? (
         <Pressable
           onPress={() => router.back()}
-          style={styles.floatingExitBtn}
+          style={[styles.floatingExitBtn, { top: insets.top + 10 }]}
           accessibilityLabel="العودة للمكتبة"
         >
           <MaterialCommunityIcons name="arrow-right" size={20} color={palette.white} />
@@ -779,7 +418,7 @@ export default function ReaderScreen() {
 
       {/* Resume Reading Toast Notification */}
       {resumeToast.visible ? (
-        <View style={styles.toastContainer}>
+        <View style={[styles.toastContainer, { top: insets.top + 48 }]}>
           <MaterialCommunityIcons name="bookmark-check" size={18} color={palette.gold} />
           <Text style={styles.toastText}>
             تم استئناف القراءة من صفحة {resumeToast.page.toLocaleString("ar-EG")}
@@ -805,7 +444,7 @@ export default function ReaderScreen() {
 
       {/* Top Bar (Immersive Control) */}
       {showControls ? (
-        <View style={styles.topbar}>
+        <View style={[styles.topbar, { paddingTop: insets.top + 6 }]}>
           {/* Back / Exit Button */}
           <Pressable
             onPress={() => router.back()}
@@ -931,16 +570,53 @@ export default function ReaderScreen() {
           {searchLoading ? (
             <View style={styles.searchDrawerLoading}>
               <ActivityIndicator size="small" color={palette.green} />
-              <Text style={styles.searchDrawerLoadingText}>جارٍ البحث في نص الكتاب...</Text>
+              <Text style={styles.searchDrawerLoadingText}>
+                {searchProgress && searchProgress.total > 0
+                  ? `جارٍ البحث في نص الكتاب... (${searchProgress.checked.toLocaleString("ar-EG")} من ${searchProgress.total.toLocaleString("ar-EG")} صفحة)`
+                  : "جارٍ البحث في نص الكتاب..."}
+              </Text>
             </View>
           ) : searchResults.length > 0 ? (
             <ScrollView style={styles.searchResultsList}>
-              <Text style={styles.searchResultsCount}>نتائج البحث ({searchResults.length}):</Text>
+              <Text style={styles.searchResultsCount}>نتائج البحث ({searchResults.length.toLocaleString("ar-EG")}):</Text>
+              {/* التنقل بين النتائج */}
+              <View style={styles.resultNavRow}>
+                <Pressable
+                  onPress={() => {
+                    if (searchResults.length === 0) return;
+                    const next = activeResultIndex === null ? 0 : Math.min(searchResults.length - 1, activeResultIndex + 1);
+                    setActiveResultIndex(next);
+                    setCurrentPage(searchResults[next].page);
+                  }}
+                  style={styles.resultNavBtn}
+                  accessibilityLabel="النتيجة التالية"
+                >
+                  <MaterialCommunityIcons name="chevron-down" size={18} color={palette.white} />
+                  <Text style={styles.resultNavBtnText}>التالية</Text>
+                </Pressable>
+                <Text style={styles.resultNavCounter}>
+                  {activeResultIndex === null ? "اختر نتيجة أو تنقل بينها" : `النتيجة ${(activeResultIndex + 1).toLocaleString("ar-EG")} من ${searchResults.length.toLocaleString("ar-EG")}`}
+                </Text>
+                <Pressable
+                  onPress={() => {
+                    if (searchResults.length === 0) return;
+                    const prev = activeResultIndex === null ? 0 : Math.max(0, activeResultIndex - 1);
+                    setActiveResultIndex(prev);
+                    setCurrentPage(searchResults[prev].page);
+                  }}
+                  style={styles.resultNavBtn}
+                  accessibilityLabel="النتيجة السابقة"
+                >
+                  <Text style={styles.resultNavBtnText}>السابقة</Text>
+                  <MaterialCommunityIcons name="chevron-up" size={18} color={palette.white} />
+                </Pressable>
+              </View>
               {searchResults.map((res, idx) => (
                 <Pressable
                   key={`${res.page}-${idx}`}
                   style={styles.searchResultItem}
                   onPress={() => {
+                    setActiveResultIndex(idx);
                     setCurrentPage(res.page);
                     setSearchModalOpen(false);
                   }}
@@ -1083,7 +759,7 @@ export default function ReaderScreen() {
           style={[
             styles.controls,
             {
-              paddingBottom: Math.max(insets.bottom, 28) + 16,
+              paddingBottom: Math.max(insets.bottom, 4),
             },
           ]}
         >
@@ -1192,9 +868,8 @@ const styles = StyleSheet.create({
     padding: 3,
   },
   topbar: {
-    minHeight: 56,
-    paddingTop: Platform.OS === "android" ? 18 : 12,
-    paddingBottom: 10,
+    minHeight: 52,
+    paddingBottom: 8,
     paddingHorizontal: 14,
     flexDirection: "row-reverse",
     alignItems: "center",
@@ -1289,6 +964,24 @@ const styles = StyleSheet.create({
     textAlign: "right",
     marginTop: 5,
   },
+  resultNavRow: {
+    flexDirection: "row-reverse",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginBottom: 8,
+  },
+  resultNavBtn: {
+    flexDirection: "row-reverse",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: palette.greenDark,
+    borderRadius: 8,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+  },
+  resultNavBtnText: { color: palette.white, fontSize: 12, fontWeight: "800" },
+  resultNavCounter: { color: palette.muted, fontSize: 11, fontWeight: "700", flex: 1, textAlign: "center" },
   searchDrawerLoading: {
     flexDirection: "row-reverse",
     alignItems: "center",
@@ -1386,7 +1079,7 @@ const styles = StyleSheet.create({
   },
   jumpRow: {
     paddingHorizontal: 16,
-    paddingVertical: 8,
+    paddingVertical: 4,
     borderTopWidth: 1,
     borderTopColor: "rgba(16, 54, 41, 0.08)",
     backgroundColor: "#FAF8F5",
@@ -1415,12 +1108,12 @@ const styles = StyleSheet.create({
   },
   savePageText: { color: palette.white, fontSize: 11, fontWeight: "800" },
   controls: {
-    minHeight: 64,
+    minHeight: 46,
     flexDirection: "row-reverse",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 16,
-    paddingTop: 10,
+    paddingTop: 6,
     borderTopWidth: 1,
     borderTopColor: "rgba(16, 54, 41, 0.12)",
     backgroundColor: "#FAF8F5",
@@ -1429,14 +1122,14 @@ const styles = StyleSheet.create({
   controlButton: {
     flexDirection: "row-reverse",
     alignItems: "center",
-    gap: 6,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
+    gap: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
     borderRadius: 8,
     backgroundColor: "rgba(16, 54, 41, 0.08)",
   },
   disabled: { opacity: 0.35 },
-  controlText: { color: palette.greenDark, fontSize: 14, fontWeight: "800" },
+  controlText: { color: palette.greenDark, fontSize: 12.5, fontWeight: "800" },
   pageCount: { alignItems: "center" },
   pageCountText: { color: palette.greenDark, fontSize: 13, fontWeight: "800" },
   savedText: { color: "#6b7a70", fontSize: 10, marginTop: 2, fontWeight: "600" },

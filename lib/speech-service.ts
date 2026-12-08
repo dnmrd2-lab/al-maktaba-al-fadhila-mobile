@@ -119,7 +119,10 @@ export type VoiceRecognitionSession = {
   stop: () => void;
 };
 
+import { Platform } from "react-native";
+
 export function isVoiceRecognitionSupported(): boolean {
+  if (Platform.OS !== "web") return true;
   if (typeof window === "undefined") return false;
   return Boolean(
     (window as any).SpeechRecognition ||
@@ -127,9 +130,96 @@ export function isVoiceRecognitionSupported(): boolean {
   );
 }
 
+/**
+ * Native (Android/iOS) voice recognition via expo-speech-recognition.
+ * Requests the microphone permission, listens in Arabic, and reports the final transcript.
+ */
+async function startNativeVoiceRecognition(
+  callbacks: VoiceRecognitionCallbacks,
+): Promise<VoiceRecognitionSession | null> {
+  try {
+    const { ExpoSpeechRecognitionModule } = await import("expo-speech-recognition");
+    if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
+      callbacks.onError?.("خدمة التعرف الصوتي غير متاحة على هذا الجهاز.");
+      return null;
+    }
+    const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+    if (!permission.granted) {
+      callbacks.onError?.("يلزم السماح باستخدام الميكروفون حتى يعمل البحث الصوتي.");
+      return null;
+    }
+
+    let finalTranscript = "";
+    let resultSent = false;
+    const subs: Array<{ remove: () => void }> = [];
+    const cleanup = () => {
+      subs.forEach((sub) => {
+        try { sub.remove(); } catch { /* ignore */ }
+      });
+      subs.length = 0;
+    };
+
+    subs.push(
+      ExpoSpeechRecognitionModule.addListener("result", (event: any) => {
+        const transcript = String(event?.results?.[0]?.transcript ?? "").trim();
+        if (transcript) finalTranscript = transcript;
+        if (event?.isFinal && finalTranscript && !resultSent) {
+          resultSent = true;
+          callbacks.onResult(finalTranscript);
+        }
+      }),
+    );
+    subs.push(
+      ExpoSpeechRecognitionModule.addListener("error", (event: any) => {
+        cleanup();
+        callbacks.onError?.(String(event?.message || event?.error || "حدث خطأ أثناء الاستماع للصوت."));
+        callbacks.onEnd?.();
+      }),
+    );
+    subs.push(
+      ExpoSpeechRecognitionModule.addListener("end", () => {
+        cleanup();
+        if (!resultSent && finalTranscript) {
+          resultSent = true;
+          callbacks.onResult(finalTranscript);
+        }
+        callbacks.onEnd?.();
+      }),
+    );
+
+    ExpoSpeechRecognitionModule.start({
+      lang: "ar-SA",
+      interimResults: false,
+      continuous: false,
+    });
+    callbacks.onStart?.();
+
+    return {
+      stop: () => {
+        try { ExpoSpeechRecognitionModule.stop(); } catch { /* ignore */ }
+      },
+    };
+  } catch (err: any) {
+    callbacks.onError?.(err?.message || "تعذر بدء جلسة الاستماع الصوتية.");
+    return null;
+  }
+}
+
 export function startArabicVoiceRecognition(
   callbacks: VoiceRecognitionCallbacks,
 ): VoiceRecognitionSession | null {
+  if (Platform.OS !== "web") {
+    // Native: kick off async session; events flow through the callbacks above.
+    void startNativeVoiceRecognition(callbacks);
+    return {
+      stop: () => {
+        void import("expo-speech-recognition")
+          .then(({ ExpoSpeechRecognitionModule }) => ExpoSpeechRecognitionModule.stop())
+          .catch(() => undefined);
+      },
+    };
+  }
+
   if (typeof window === "undefined") return null;
 
   const SpeechRecognitionClass =
