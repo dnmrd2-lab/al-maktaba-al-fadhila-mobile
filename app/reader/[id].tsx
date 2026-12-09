@@ -35,6 +35,7 @@ import { supabase } from "../../lib/supabase";
 import { palette } from "../../lib/theme";
 import { buildPdfHtml } from "../../lib/pdf-html";
 import { downloadBookToDevice, getLocalBookInfo, LOCAL_CHUNK_BYTES, readLocalChunkBase64, type LocalBookInfo } from "../../lib/book-cache";
+import { searchBookIndex } from "../../lib/search-index";
 import { useReaderMarks } from "../../components/marks-ui";
 
 const samplePages = (title: string) => [
@@ -307,6 +308,15 @@ export default function ReaderScreen() {
   const executeInBookSearch = (query: string) => {
     if (!query.trim()) {
       setSearchResults([]);
+      return;
+    }
+    // Prefer the bundled text index (correct Arabic text, instant). Fall back to in-page search for other books.
+    const indexed = bookId ? searchBookIndex(bookId, query) : null;
+    if (indexed) {
+      setSearchLoading(false);
+      setSearchProgress(null);
+      setSearchResults(indexed);
+      setActiveResultIndex(null);
       return;
     }
     setSearchLoading(true);

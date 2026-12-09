@@ -7,6 +7,7 @@ import { useApp } from "../../lib/app-context";
 import { useLocalLibrary } from "../../lib/local-library";
 import { extractStoragePath } from "../../lib/book-upload";
 import { buildPdfHtml } from "../../lib/pdf-html";
+import { searchBookIndex } from "../../lib/search-index";
 import { useReaderMarks } from "../../components/marks-ui";
 import {
   startArabicVoiceRecognition,
@@ -122,6 +123,13 @@ export default function WebReaderScreen() {
   const executeSearch = (query: string) => {
     if (!query.trim()) {
       setSearchResults([]);
+      return;
+    }
+    const indexed = book?.id ? searchBookIndex(book.id, query) : null;
+    if (indexed) {
+      setSearchLoading(false);
+      setSearchResults(indexed);
+      setActiveResultIndex(null);
       return;
     }
     setSearchLoading(true);
