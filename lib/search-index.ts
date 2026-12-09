@@ -8,6 +8,8 @@ const LOADERS: Record<string, () => PageText[]> = {
   "f2f4fb14-10c2-4c86-9e40-b1f573d9c0db": () => require("../assets/search/f2f4fb14-10c2-4c86-9e40-b1f573d9c0db.json"),
   "fc8b63bc-47fa-41ef-ad99-d07cb551b4e6": () => require("../assets/search/fc8b63bc-47fa-41ef-ad99-d07cb551b4e6.json"),
   "538f6138-d871-4ad8-8d32-b292afdafd95": () => require("../assets/search/538f6138-d871-4ad8-8d32-b292afdafd95.json"),
+  "3b4a3d70-4af8-4247-af65-43a65319a762": () => require("../assets/search/3b4a3d70-4af8-4247-af65-43a65319a762.json"),
+  "85dc21c2-9ec5-4b76-9160-5c0411de3aae": () => require("../assets/search/85dc21c2-9ec5-4b76-9160-5c0411de3aae.json"),
 };
 
 const SKIP = /[\u064B-\u065F\u0670\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
