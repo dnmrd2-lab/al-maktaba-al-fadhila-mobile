@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Dimensions,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
@@ -125,9 +126,39 @@ export default function ReaderScreen() {
     }
   }, [id, savedPage]);
 
+  // The app is edge-to-edge, so the window does not shrink for the keyboard: lift the jump bar above it.
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   useEffect(() => {
-    setPageInput(String(page));
+    const show = Keyboard.addListener("keyboardDidShow", (e) => setKeyboardHeight(e.endCoordinates?.height ?? 0));
+    const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboardHeight(0));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
+  const pageInputFocusedRef = useRef(false);
+  useEffect(() => {
+    // Don't overwrite what he is typing while the field is focused.
+    if (!pageInputFocusedRef.current) setPageInput(String(page));
   }, [id, page]);
+
+  // Accepts Arabic-Indic (٠-٩) and Persian (۰-۹) digits as well as 0-9, ignores anything else.
+  const parsePageInput = (raw: string): number => {
+    const latin = raw
+      .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+      .replace(/[^0-9]/g, "");
+    return latin ? Number(latin) : NaN;
+  };
+  const submitPageInput = () => {
+    const n = parsePageInput(pageInput);
+    pageInputFocusedRef.current = false;
+    if (!Number.isFinite(n) || n < 1) {
+      setPageInput(String(page));
+      return;
+    }
+    const target = Math.min(maxPage, Math.max(1, Math.floor(n)));
+    setPageInput(String(target));
+    setCurrentPage(target);
+    Keyboard.dismiss();
+  };
 
   const loadPdfSource = useCallback(async () => {
     const rawPath = book?.pdfPath?.trim();
@@ -887,21 +918,24 @@ export default function ReaderScreen() {
 
       {/* Page Jump Bar (visible when controls are shown) */}
       {showControls ? (
-        <View style={styles.jumpRow}>
+        <View style={[styles.jumpRow, keyboardHeight > 0 && pageInputFocusedRef.current ? { position: "absolute", left: 0, right: 0, bottom: keyboardHeight, elevation: 12 } : null]}>
           <Text style={styles.jumpHint}>الانتقال السريع لرقم صفحة:</Text>
           <View style={styles.jumpControls}>
             <TextInput
               value={pageInput}
               onChangeText={setPageInput}
               keyboardType="number-pad"
-              returnKeyType="done"
-              onSubmitEditing={() => setCurrentPage(Number(pageInput))}
+              returnKeyType="go"
+              selectTextOnFocus
+              onFocus={() => { pageInputFocusedRef.current = true; }}
+              onBlur={() => { pageInputFocusedRef.current = false; }}
+              onSubmitEditing={submitPageInput}
               placeholder="رقم الصفحة"
               placeholderTextColor={palette.muted}
               style={styles.pageInput}
               accessibilityLabel="رقم الصفحة الحالية"
             />
-            <Pressable onPress={() => setCurrentPage(Number(pageInput))} style={styles.savePageButton}>
+            <Pressable onPress={submitPageInput} style={styles.savePageButton}>
               <Text style={styles.savePageText}>انتقال وحفظ</Text>
             </Pressable>
           </View>
