@@ -622,28 +622,61 @@ export function buildPdfHtml(
       }
     }, { passive: true });
 
+    const SKIP_RE = /[\u0610-\u061A\u064B-\u065F\u0670\u0640\u06D6-\u06ED\u08D3-\u08FF\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+    const KEEP_RE = /[0-9A-Za-z\u00C0-\u024F\u0621-\u064A\u0660-\u0669\u066E-\u06D3\u06FA-\u06FF]/;
     function normalizeWithMap(raw) {
       let norm = '';
       const map = [];
-      const skip = /[\u064B-\u065F\u0670\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+      let lastSpace = true;
       for (let i = 0; i < raw.length; i++) {
-        // NFKC turns Arabic presentation forms (U+FB50-FDFF, U+FE70-FEFF) and ligatures into plain letters.
-        // Many PDFs store their Arabic text in those forms, which never match a typed or spoken query.
         let folded = raw[i];
         try { folded = raw[i].normalize('NFKC'); } catch (e) {}
         for (let k = 0; k < folded.length; k++) {
           let ch = folded[k];
-          if (skip.test(ch)) continue;
+          if (SKIP_RE.test(ch)) continue;
+          if (!KEEP_RE.test(ch)) {
+            if (!lastSpace) { norm += ' '; map.push(i); lastSpace = true; }
+            continue;
+          }
           if (ch === '\u0622' || ch === '\u0623' || ch === '\u0625' || ch === '\u0671') ch = '\u0627';
-          else if (ch === '\u0649' || ch === '\u0626') ch = '\u064A';
-          else if (ch === '\u0629') ch = '\u0647';
+          else if (ch === '\u0649' || ch === '\u0626' || ch === '\u06CC') ch = '\u064A';
+          else if (ch === '\u0629' || ch === '\u06C1') ch = '\u0647';
           else if (ch === '\u0624') ch = '\u0648';
+          else if (ch === '\u06A9') ch = '\u0643';
           else ch = ch.toLowerCase();
           norm += ch;
           map.push(i);
+          lastSpace = false;
         }
       }
+      if (norm.length && norm.charAt(norm.length - 1) === ' ') { norm = norm.slice(0, -1); map.pop(); }
       return { norm: norm, map: map };
+    }
+
+    // Best approximate occurrence (edit distance) so a phrase still matches OCR text with a few wrong letters.
+    function approxFind(hay, needle, maxErr) {
+      const m = needle.length, n = hay.length;
+      if (!m || !n) return null;
+      let prevC = new Int32Array(m + 1), prevS = new Int32Array(m + 1), curC = new Int32Array(m + 1), curS = new Int32Array(m + 1);
+      for (let i = 0; i <= m; i++) prevC[i] = i;
+      let best = maxErr + 1, bestStart = 0, bestEnd = -1;
+      for (let j = 1; j <= n; j++) {
+        curC[0] = 0; curS[0] = j;
+        const hc = hay.charCodeAt(j - 1);
+        for (let i = 1; i <= m; i++) {
+          let c = prevC[i - 1] + (hc === needle.charCodeAt(i - 1) ? 0 : 1);
+          let st = prevS[i - 1];
+          const up = prevC[i] + 1;
+          if (up < c) { c = up; st = prevS[i]; }
+          const left = curC[i - 1] + 1;
+          if (left < c) { c = left; st = curS[i - 1]; }
+          curC[i] = c; curS[i] = st;
+        }
+        if (curC[m] < best) { best = curC[m]; bestStart = curS[m]; bestEnd = j; }
+        const tc = prevC; prevC = curC; curC = tc;
+        const ts = prevS; prevS = curS; curS = ts;
+      }
+      return bestEnd >= 0 ? { start: bestStart, end: bestEnd, err: best } : null;
     }
 
     function getPageText(pageNum, cb) {
@@ -692,9 +725,10 @@ export function buildPdfHtml(
         return out;
       }
       let hits = find(q);
-      if (!hits.length && q.indexOf(' ') !== -1) {
-        q.split(' ').forEach(function(w) { hits = hits.concat(find(w)); });
-        hits.sort(function(a, b) { return a[0] - b[0]; });
+      if (!hits.length && q.indexOf(' ') !== -1 && q.length >= 8) {
+        const mm = q.length;
+        const ap = approxFind(n.norm, q, Math.floor(mm * (mm >= 15 ? 0.35 : 0.2)));
+        if (ap && ap.end > ap.start) hits = [[ap.start, ap.end]];
       }
       function spanOf(rawIdx) {
         let lo = 0, hi = starts.length - 1;
@@ -806,15 +840,7 @@ export function buildPdfHtml(
             }
             if (entry) {
               const normText = entry.norm;
-              let pos = normText.indexOf(normQuery);
-              if (pos === -1 && words.length > 1 && words.every(function(w) { return normText.indexOf(w) !== -1; })) {
-                let best = -1;
-                for (let wi = 0; wi < words.length; wi++) {
-                  const wp = normText.indexOf(words[wi]);
-                  if (wp !== -1 && (best === -1 || wp < best)) best = wp;
-                }
-                pos = best;
-              }
+              const pos = normText.indexOf(normQuery);
               if (pos !== -1) {
                 const rawPos = entry.map[Math.min(pos, entry.map.length - 1)] || 0;
                 const fullText = entry.raw;

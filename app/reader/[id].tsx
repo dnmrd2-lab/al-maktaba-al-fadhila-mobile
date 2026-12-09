@@ -35,7 +35,7 @@ import { supabase } from "../../lib/supabase";
 import { palette } from "../../lib/theme";
 import { buildPdfHtml } from "../../lib/pdf-html";
 import { downloadBookToDevice, getLocalBookInfo, LOCAL_CHUNK_BYTES, readLocalChunkBase64, type LocalBookInfo } from "../../lib/book-cache";
-import { searchBookIndex } from "../../lib/search-index";
+import { hasSearchIndex, searchBookIndex } from "../../lib/search-index";
 import { useReaderMarks } from "../../components/marks-ui";
 
 const samplePages = (title: string) => [
@@ -96,12 +96,12 @@ export default function ReaderScreen() {
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchLoading, setSearchLoading] = useState(false);
-  const [searchResults, setSearchResults] = useState<{ page: number; snippet: string }[]>([]);
+  const [searchResults, setSearchResults] = useState<{ page: number; snippet: string; approx?: boolean }[]>([]);
   const [searchProgress, setSearchProgress] = useState<{ checked: number; total: number } | null>(null);
   const [activeResultIndex, setActiveResultIndex] = useState<number | null>(null);
   const [hlState, setHlState] = useState<{ index: number; count: number }>({ index: 0, count: 0 });
   const activeResultRef = useRef<number | null>(null);
-  const searchResultsRef = useRef<{ page: number; snippet: string }[]>([]);
+  const searchResultsRef = useRef<{ page: number; snippet: string; approx?: boolean }[]>([]);
   const searchQueryRef = useRef("");
   const [isVoiceSearching, setIsVoiceSearching] = useState(false);
   const [voiceSearchStatus, setVoiceSearchStatus] = useState<string | null>(null);
@@ -357,12 +357,17 @@ export default function ReaderScreen() {
     searchQueryRef.current = query;
     clearSearchHl();
     // Prefer the bundled text index (correct Arabic text, instant). Fall back to in-page search for other books.
-    const indexed = bookId ? searchBookIndex(bookId, query) : null;
-    if (indexed) {
-      setSearchLoading(false);
+    if (bookId && hasSearchIndex(bookId)) {
+      // Run after the spinner paints: phrase search can take a moment on the big scanned books.
+      setSearchLoading(true);
       setSearchProgress(null);
-      setSearchResults(indexed);
-      setActiveResultIndex(null);
+      setSearchResults([]);
+      setTimeout(() => {
+        const indexed = searchBookIndex(bookId, query);
+        setSearchLoading(false);
+        setSearchResults(indexed ?? []);
+        setActiveResultIndex(null);
+      }, 30);
       return;
     }
     setSearchLoading(true);
@@ -752,6 +757,7 @@ export default function ReaderScreen() {
                     </View>
                     <MaterialCommunityIcons name="book-open-page-variant" size={16} color={palette.green} />
                   </View>
+                  {res.approx ? <Text style={styles.searchResultApprox}>تطابق تقريبي: النص المقروء آلياً هنا فيه أخطاء</Text> : null}
                   <Text style={styles.searchResultSnippet}>{res.snippet}</Text>
                 </Pressable>
               ))}
@@ -1143,6 +1149,7 @@ const styles = StyleSheet.create({
     zIndex: 40,
     elevation: 8,
   },
+  searchResultApprox: { color: palette.gold, fontSize: 10, fontWeight: "800", textAlign: "right", marginBottom: 2 },
   hlBarBtn: { padding: 2 },
   hlBarText: { color: "#fff", fontSize: 12, fontWeight: "800" },
   resultNavBtnText: { color: palette.white, fontSize: 12, fontWeight: "800" },
