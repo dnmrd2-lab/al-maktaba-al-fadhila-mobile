@@ -621,17 +621,23 @@ export function buildPdfHtml(
     function normalizeWithMap(raw) {
       let norm = '';
       const map = [];
-      const diacritics = /[\u064B-\u065F\u0670\u0640]/;
+      const skip = /[\u064B-\u065F\u0670\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
       for (let i = 0; i < raw.length; i++) {
-        let ch = raw[i];
-        if (diacritics.test(ch)) continue;
-        if (ch === '\u0622' || ch === '\u0623' || ch === '\u0625' || ch === '\u0671') ch = '\u0627';
-        else if (ch === '\u0649' || ch === '\u0626') ch = '\u064A';
-        else if (ch === '\u0629') ch = '\u0647';
-        else if (ch === '\u0624') ch = '\u0648';
-        else ch = ch.toLowerCase();
-        norm += ch;
-        map.push(i);
+        // NFKC turns Arabic presentation forms (U+FB50-FDFF, U+FE70-FEFF) and ligatures into plain letters.
+        // Many PDFs store their Arabic text in those forms, which never match a typed or spoken query.
+        let folded = raw[i];
+        try { folded = raw[i].normalize('NFKC'); } catch (e) {}
+        for (let k = 0; k < folded.length; k++) {
+          let ch = folded[k];
+          if (skip.test(ch)) continue;
+          if (ch === '\u0622' || ch === '\u0623' || ch === '\u0625' || ch === '\u0671') ch = '\u0627';
+          else if (ch === '\u0649' || ch === '\u0626') ch = '\u064A';
+          else if (ch === '\u0629') ch = '\u0647';
+          else if (ch === '\u0624') ch = '\u0648';
+          else ch = ch.toLowerCase();
+          norm += ch;
+          map.push(i);
+        }
       }
       return { norm: norm, map: map };
     }
