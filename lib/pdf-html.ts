@@ -43,6 +43,9 @@ export function buildPdfHtml(
     #hl-layer, #text-layer, #area-layer { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
     #hl-layer { pointer-events: none; z-index: 1; mix-blend-mode: multiply; }
     .hl-rect { position: absolute; border-radius: 2px; }
+    #sh-layer { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; mix-blend-mode: multiply; }
+    .sh-rect { position: absolute; border-radius: 2px; background: rgba(255, 235, 59, 0.55); }
+    .sh-rect.sh-active { background: rgba(255, 214, 0, 0.95); outline: 2px solid #ff8f00; }
     .hl-note { position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #103629; color: #fff; font-size: 9px; line-height: 14px; text-align: center; }
     #text-layer { z-index: 2; overflow: hidden; opacity: 1; line-height: 1; -webkit-user-select: text; user-select: text; -webkit-touch-callout: none; }
     #text-layer span, #text-layer br { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; -webkit-user-select: text; user-select: text; }
@@ -159,6 +162,7 @@ export function buildPdfHtml(
       <div id="page-box">
         <canvas id="pdf-render-canvas"></canvas>
         <div id="hl-layer"></div>
+        <div id="sh-layer"></div>
         <div id="text-layer"></div>
         <div id="area-layer"><div id="area-box"></div></div>
       </div>
@@ -316,7 +320,7 @@ export function buildPdfHtml(
           textLayerEl.style.height = Math.floor(layout.viewport.height) + 'px';
           textLayerEl.style.setProperty('--scale-factor', String(layout.viewport.scale));
           const task = pdfjsLib.renderTextLayer({ textContentSource: tc, container: textLayerEl, viewport: layout.viewport, textDivs: [] });
-          const done = function() { if (token === textLayerToken) textLayerPage = num; };
+          const done = function() { if (token === textLayerToken) { textLayerPage = num; if (window.__refreshSearchHl) window.__refreshSearchHl(); } };
           if (task && task.promise) task.promise.then(done, function() {}); else done();
         });
       }).catch(function() {});
@@ -655,6 +659,129 @@ export function buildPdfHtml(
         cb(entry);
       }).catch(function() { cb(null); });
     }
+
+
+    // ---------- In-book search highlight (yellow, steps through every occurrence) ----------
+    const shLayer = document.getElementById('sh-layer');
+    let shQuery = '';
+    let shOcc = [];
+    let shIdx = 0;
+    let shWant = 'first';
+    let shPending = false;
+
+    function shClear() { shLayer.innerHTML = ''; shOcc = []; }
+
+    function shCollect() {
+      const spans = Array.prototype.slice.call(textLayerEl.querySelectorAll('span')).filter(function(sp) { return sp.firstChild && sp.firstChild.nodeType === 3; });
+      if (!spans.length) return [];
+      let raw = '';
+      const starts = [];
+      spans.forEach(function(sp) { starts.push(raw.length); raw += sp.textContent + ' '; });
+      const n = normalizeWithMap(raw);
+      const q = normalizeWithMap(shQuery.trim()).norm.split(' ').filter(Boolean).join(' ');
+      if (!q) return [];
+      function find(needle) {
+        const out = [];
+        let from = 0;
+        while (needle) {
+          const pos = n.norm.indexOf(needle, from);
+          if (pos === -1) break;
+          out.push([pos, pos + needle.length]);
+          from = pos + needle.length;
+        }
+        return out;
+      }
+      let hits = find(q);
+      if (!hits.length && q.indexOf(' ') !== -1) {
+        q.split(' ').forEach(function(w) { hits = hits.concat(find(w)); });
+        hits.sort(function(a, b) { return a[0] - b[0]; });
+      }
+      function spanOf(rawIdx) {
+        let lo = 0, hi = starts.length - 1;
+        while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= rawIdx) lo = mid; else hi = mid - 1; }
+        return lo;
+      }
+      const boxRect = shLayer.getBoundingClientRect();
+      const occ = [];
+      hits.forEach(function(h) {
+        const rs = n.map[h[0]];
+        const re = n.map[Math.min(h[1] - 1, n.map.length - 1)] + 1;
+        const rects = [];
+        for (let si = spanOf(rs); si < spans.length && starts[si] < re; si++) {
+          const tn = spans[si].firstChild;
+          const a = Math.max(0, rs - starts[si]);
+          const b = Math.min(tn.length, re - starts[si]);
+          if (b <= a) continue;
+          try {
+            const r = document.createRange();
+            r.setStart(tn, a);
+            r.setEnd(tn, b);
+            const list = r.getClientRects();
+            for (let k = 0; k < list.length; k++) {
+              const c = list[k];
+              if (c.width < 1 || c.height < 1) continue;
+              rects.push({ l: c.left - boxRect.left, t: c.top - boxRect.top, w: c.width, h: c.height });
+            }
+          } catch (e) {}
+        }
+        if (rects.length) occ.push(rects);
+      });
+      return occ;
+    }
+
+    function shDraw() {
+      shLayer.innerHTML = '';
+      shOcc.forEach(function(rects, i) {
+        rects.forEach(function(r) {
+          const d = document.createElement('div');
+          d.className = 'sh-rect' + (i === shIdx ? ' sh-active' : '');
+          d.style.left = r.l + 'px';
+          d.style.top = r.t + 'px';
+          d.style.width = r.w + 'px';
+          d.style.height = r.h + 'px';
+          shLayer.appendChild(d);
+        });
+      });
+      notifyRN({ type: 'hlState', index: shOcc.length ? shIdx + 1 : 0, count: shOcc.length, page: currentPage });
+    }
+
+    window.__refreshSearchHl = function() {
+      if (!shQuery) { shClear(); return; }
+      if (textLayerPage !== currentPage) { shClear(); return; }
+      shOcc = shCollect();
+      if (shPending) {
+        shIdx = shWant === 'last' ? Math.max(0, shOcc.length - 1) : 0;
+        shPending = false;
+      } else if (shIdx >= shOcc.length) {
+        shIdx = 0;
+      }
+      shDraw();
+    };
+
+    // Called after the app jumps to a result page. which = 'first' | 'last' (which occurrence on that page to activate).
+    window.setSearchHighlight = function(query, which) {
+      shQuery = String(query || '');
+      shWant = which === 'last' ? 'last' : 'first';
+      shPending = true;
+      shClear();
+      let tries = 0;
+      (function wait() {
+        if (!shQuery) return;
+        if (textLayerPage === currentPage && textLayerEl.childNodes.length) { window.__refreshSearchHl(); return; }
+        if (++tries > 40) { notifyRN({ type: 'hlState', index: 0, count: 0, page: currentPage }); return; }
+        setTimeout(wait, 150);
+      })();
+    };
+
+    window.clearSearchHighlight = function() { shQuery = ''; shPending = false; shClear(); notifyRN({ type: 'hlState', index: 0, count: 0, page: currentPage }); };
+
+    // dir = 1 next, -1 previous. Moves inside the page first; at the edge asks the app for the next result page.
+    window.stepSearchHighlight = function(dir) {
+      if (!shQuery) { notifyRN({ type: 'hlEdge', dir: dir }); return; }
+      const next = shIdx + dir;
+      if (shOcc.length && next >= 0 && next < shOcc.length) { shIdx = next; shDraw(); return; }
+      notifyRN({ type: 'hlEdge', dir: dir });
+    };
 
     window.searchInPdf = function(query) {
       if (!pdfDoc || !query) {

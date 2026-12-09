@@ -99,6 +99,10 @@ export default function ReaderScreen() {
   const [searchResults, setSearchResults] = useState<{ page: number; snippet: string }[]>([]);
   const [searchProgress, setSearchProgress] = useState<{ checked: number; total: number } | null>(null);
   const [activeResultIndex, setActiveResultIndex] = useState<number | null>(null);
+  const [hlState, setHlState] = useState<{ index: number; count: number }>({ index: 0, count: 0 });
+  const activeResultRef = useRef<number | null>(null);
+  const searchResultsRef = useRef<{ page: number; snippet: string }[]>([]);
+  const searchQueryRef = useRef("");
   const [isVoiceSearching, setIsVoiceSearching] = useState(false);
   const [voiceSearchStatus, setVoiceSearchStatus] = useState<string | null>(null);
 
@@ -267,6 +271,37 @@ export default function ReaderScreen() {
     }
   };
 
+  useEffect(() => { activeResultRef.current = activeResultIndex; }, [activeResultIndex]);
+  useEffect(() => { searchResultsRef.current = searchResults; }, [searchResults]);
+  useEffect(() => { searchQueryRef.current = searchQuery; }, [searchQuery]);
+
+  // Jump to a search result page and colour the word in yellow (which occurrence on that page: first or last).
+  const goToResult = (idx: number, which: "first" | "last") => {
+    const list = searchResultsRef.current;
+    if (!list.length || idx < 0 || idx >= list.length) return;
+    activeResultRef.current = idx;
+    setActiveResultIndex(idx);
+    setCurrentPage(list[idx].page);
+    const q = JSON.stringify(searchQueryRef.current);
+    webViewRef.current?.injectJavaScript(`window.setSearchHighlight && window.setSearchHighlight(${q}, ${JSON.stringify(which)}); true;`);
+  };
+
+  // Arrow press: next/previous occurrence (inside the page first, then the next result page).
+  const stepResult = (dir: 1 | -1) => {
+    const list = searchResultsRef.current;
+    if (!list.length) return;
+    if (activeResultRef.current === null) {
+      goToResult(dir === 1 ? 0 : list.length - 1, dir === 1 ? "first" : "last");
+      return;
+    }
+    webViewRef.current?.injectJavaScript(`window.stepSearchHighlight && window.stepSearchHighlight(${dir}); true;`);
+  };
+
+  const clearSearchHl = () => {
+    webViewRef.current?.injectJavaScript(`window.clearSearchHighlight && window.clearSearchHighlight(); true;`);
+    setHlState({ index: 0, count: 0 });
+  };
+
   const handleWebViewMessage = (event: WebViewMessageEvent) => {
     try {
       const data = JSON.parse(event.nativeEvent.data);
@@ -297,6 +332,14 @@ export default function ReaderScreen() {
         setSearchProgress(null);
         setSearchResults(Array.isArray(data.matches) ? data.matches : []);
         setActiveResultIndex(null);
+      } else if (data.type === "hlState") {
+        setHlState({ index: Number(data.index) || 0, count: Number(data.count) || 0 });
+      } else if (data.type === "hlEdge") {
+        const cur = activeResultRef.current ?? 0;
+        const dir = data.dir === -1 ? -1 : 1;
+        const list = searchResultsRef.current;
+        const nextIdx = cur + dir;
+        if (nextIdx >= 0 && nextIdx < list.length) goToResult(nextIdx, dir === 1 ? "first" : "last");
       } else if (data.type === "searchProgress" && typeof data.checked === "number") {
         setSearchProgress({ checked: data.checked, total: typeof data.total === "number" ? data.total : 0 });
       }
@@ -308,8 +351,11 @@ export default function ReaderScreen() {
   const executeInBookSearch = (query: string) => {
     if (!query.trim()) {
       setSearchResults([]);
+      clearSearchHl();
       return;
     }
+    searchQueryRef.current = query;
+    clearSearchHl();
     // Prefer the bundled text index (correct Arabic text, instant). Fall back to in-page search for other books.
     const indexed = bookId ? searchBookIndex(bookId, query) : null;
     if (indexed) {
@@ -632,7 +678,7 @@ export default function ReaderScreen() {
               returnKeyType="search"
             />
             {searchQuery.length > 0 ? (
-              <Pressable onPress={() => { setSearchQuery(""); setSearchResults([]); }}>
+              <Pressable onPress={() => { setSearchQuery(""); setSearchResults([]); clearSearchHl(); setActiveResultIndex(null); }}>
                 <MaterialCommunityIcons name="close-circle" size={18} color={palette.muted} />
               </Pressable>
             ) : null}
@@ -669,10 +715,7 @@ export default function ReaderScreen() {
               <View style={styles.resultNavRow}>
                 <Pressable
                   onPress={() => {
-                    if (searchResults.length === 0) return;
-                    const next = activeResultIndex === null ? 0 : Math.min(searchResults.length - 1, activeResultIndex + 1);
-                    setActiveResultIndex(next);
-                    setCurrentPage(searchResults[next].page);
+                    stepResult(1);
                   }}
                   style={styles.resultNavBtn}
                   accessibilityLabel="النتيجة التالية"
@@ -685,10 +728,7 @@ export default function ReaderScreen() {
                 </Text>
                 <Pressable
                   onPress={() => {
-                    if (searchResults.length === 0) return;
-                    const prev = activeResultIndex === null ? 0 : Math.max(0, activeResultIndex - 1);
-                    setActiveResultIndex(prev);
-                    setCurrentPage(searchResults[prev].page);
+                    stepResult(-1);
                   }}
                   style={styles.resultNavBtn}
                   accessibilityLabel="النتيجة السابقة"
@@ -702,8 +742,7 @@ export default function ReaderScreen() {
                   key={`${res.page}-${idx}`}
                   style={styles.searchResultItem}
                   onPress={() => {
-                    setActiveResultIndex(idx);
-                    setCurrentPage(res.page);
+                    goToResult(idx, "first");
                     setSearchModalOpen(false);
                   }}
                 >
@@ -720,6 +759,27 @@ export default function ReaderScreen() {
           ) : searchQuery.length > 1 && !searchLoading ? (
             <Text style={styles.searchDrawerEmpty}>لم يتم العثور على نتائج لهذه الكلمة.</Text>
           ) : null}
+        </View>
+      ) : null}
+
+      {/* Floating search-result stepper (visible while the drawer is closed) */}
+      {!searchModalOpen && activeResultIndex !== null && searchResults.length > 0 ? (
+        <View style={styles.hlBar}>
+          <Pressable onPress={() => stepResult(-1)} style={styles.hlBarBtn} hitSlop={8} accessibilityLabel="النتيجة السابقة">
+            <MaterialCommunityIcons name="chevron-up" size={22} color={palette.white} />
+          </Pressable>
+          <Text style={styles.hlBarText}>
+            {hlState.count > 0
+              ? `${hlState.index.toLocaleString("ar-EG")} من ${hlState.count.toLocaleString("ar-EG")} في الصفحة`
+              : `صفحة ${(searchResults[activeResultIndex]?.page ?? page).toLocaleString("ar-EG")}`}
+            {` · نتيجة ${(activeResultIndex + 1).toLocaleString("ar-EG")}/${searchResults.length.toLocaleString("ar-EG")}`}
+          </Text>
+          <Pressable onPress={() => stepResult(1)} style={styles.hlBarBtn} hitSlop={8} accessibilityLabel="النتيجة التالية">
+            <MaterialCommunityIcons name="chevron-down" size={22} color={palette.white} />
+          </Pressable>
+          <Pressable onPress={() => { clearSearchHl(); setActiveResultIndex(null); }} style={styles.hlBarBtn} hitSlop={8} accessibilityLabel="إغلاق البحث">
+            <MaterialCommunityIcons name="close" size={20} color={palette.white} />
+          </Pressable>
         </View>
       ) : null}
 
@@ -1069,6 +1129,22 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     paddingHorizontal: 10,
   },
+  hlBar: {
+    position: "absolute",
+    bottom: 96,
+    alignSelf: "center",
+    flexDirection: "row-reverse",
+    alignItems: "center",
+    gap: 10,
+    backgroundColor: "rgba(20,60,40,0.94)",
+    borderRadius: 24,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    zIndex: 40,
+    elevation: 8,
+  },
+  hlBarBtn: { padding: 2 },
+  hlBarText: { color: "#fff", fontSize: 12, fontWeight: "800" },
   resultNavBtnText: { color: palette.white, fontSize: 12, fontWeight: "800" },
   resultNavCounter: { color: palette.muted, fontSize: 11, fontWeight: "700", flex: 1, textAlign: "center" },
   searchDrawerLoading: {
