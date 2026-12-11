@@ -1,0 +1,5 @@
+adhan.wav is a mono WAV transcode of Azan.ogg by Andrewler.
+Source: https://commons.wikimedia.org/wiki/File:Azan.ogg
+License: Creative Commons Attribution-ShareAlike 4.0 International
+https://creativecommons.org/licenses/by-sa/4.0/
+The transcode of this recording is distributed under the same license.

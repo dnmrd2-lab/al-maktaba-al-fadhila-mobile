@@ -68,6 +68,16 @@ export default function HomeScreen() {
                 <Text style={styles.serviceSub}>والتقويم الهجري</Text>
               </Pressable>
             </View>
+            <View style={styles.servicesRow}>
+              <Pressable onPress={() => router.push("/mushaf")} style={styles.serviceCard}>
+                <MaterialCommunityIcons name="book-open-variant" size={25} color={palette.green} />
+                <Text style={styles.serviceTitle}>المصحف الشريف</Text>
+              </Pressable>
+              <Pressable onPress={() => router.push("/adhkar")} style={styles.serviceCard}>
+                <MaterialCommunityIcons name="weather-sunset" size={25} color={palette.green} />
+                <Text style={styles.serviceTitle}>أذكار الصباح والمساء</Text>
+              </Pressable>
+            </View>
             <View style={styles.statRow}>
               <View style={styles.statCard}><Text style={styles.statValue}>{books.filter((book) => book.published).length.toLocaleString("ar-EG")}</Text><Text style={styles.statLabel}>كتاب متاح</Text></View>
               <View style={styles.statCard}><Text style={styles.statValue}>{folders.length.toLocaleString("ar-EG")}</Text><Text style={styles.statLabel}>تصنيف</Text></View>

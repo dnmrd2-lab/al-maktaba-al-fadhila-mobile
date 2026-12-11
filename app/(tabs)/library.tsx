@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { FlatList, StyleSheet, Text, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { BookCard } from "../../components/BookCard";
@@ -6,6 +6,8 @@ import { AppHeader, AppScreen, FeedbackPanel, LibraryLoadAlert, Pill } from "../
 import { useApp } from "../../lib/app-context";
 import { useLocalLibrary } from "../../lib/local-library";
 import { filterBooks } from "../../lib/library-utils";
+import { collectionFor, type Collection } from "../../lib/library-collection";
+import { isMediaBook } from "../../lib/media-utils";
 import { palette } from "../../lib/theme";
 
 export default function LibraryScreen() {
@@ -14,11 +16,18 @@ export default function LibraryScreen() {
   const { books, folders, isLoading, error, refresh } = useApp();
   const local = useLocalLibrary();
   const [selectedFolder, setSelectedFolder] = useState<string | null>(params.folder ?? null);
-  const visible = useMemo(() => filterBooks(books, "", selectedFolder), [books, selectedFolder]);
+  const [collection, setCollection] = useState<Collection>("sheikh");
+  useEffect(() => { setSelectedFolder(params.folder ?? null); if (params.folder) setCollection("sheikh"); }, [params.folder]);
+  const visible = useMemo(() => filterBooks(books.filter((b) => b.published && !b.isArchived && !isMediaBook(b) && collectionFor(b.author) === collection), "", selectedFolder), [books, collection, selectedFolder]);
 
   return (
     <AppScreen>
       <AppHeader eyebrow="الفهرس" title="مكتبة الكتب" subtitle="اختر تصنيفًا، ثم افتح الكتاب الذي تريد." />
+      <View style={styles.filters}>
+        <Pill label="مكتبة الشيخ القرعاوي" selected={collection === "sheikh"} onPress={() => { setCollection("sheikh"); setSelectedFolder(null); }} />
+        <Pill label="المكتبة المنوّعة" selected={collection === "varied"} onPress={() => { setCollection("varied"); setSelectedFolder(null); }} />
+        <Pill label="صوتيات ومرئيات القسم" onPress={() => router.push({ pathname: "/media", params: { collection } })} />
+      </View>
       <View style={styles.filters}>
         <Pill label="كل الكتب" selected={!selectedFolder} onPress={() => setSelectedFolder(null)} />
         {folders.map((folder) => <Pill key={folder.id} label={folder.name} selected={selectedFolder === folder.id} onPress={() => setSelectedFolder(folder.id)} />)}

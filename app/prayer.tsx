@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import * as Location from "expo-location";
@@ -8,11 +8,13 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { AppHeader, AppScreen, FeedbackPanel } from "../components/ui";
 import { palette, radius } from "../lib/theme";
 
-const DEFAULT_LOCATION = { latitude: 26.326, longitude: 43.975, label: "بريدة (افتراضي)" };
-const METHOD = 4; // Umm Al-Qura University, Makkah
-const ADHAN_PREF_KEY = "al_fadhila_adhan_notifications_v1";
+import { ADHAN_PRAYERS, DEFAULT_PLACE, datesInZone, parseAdhanPreference, placeQuery, validateTimings, type AdhanPrayer, type Place, type PrayerKey, type Timings } from "../lib/prayer-times";
 
-type PrayerKey = "Fajr" | "Sunrise" | "Dhuhr" | "Asr" | "Maghrib" | "Isha";
+const ADHAN_PREF_KEY = "al_fadhila_adhan_notifications_v1";
+const LOCATION_KEY = "al_fadhila_prayer_place_v1";
+const ADHAN_CHANNEL = "prayer-adhan-v1";
+const ADHAN_ID = "fadhila-adhan:";
+const FALLBACK_ZONE = "Asia/Riyadh";
 const PRAYER_LABELS: { key: PrayerKey; label: string; icon: string }[] = [
   { key: "Fajr", label: "الفجر", icon: "weather-sunset-up" },
   { key: "Sunrise", label: "الشروق", icon: "white-balance-sunny" },
@@ -21,8 +23,6 @@ const PRAYER_LABELS: { key: PrayerKey; label: string; icon: string }[] = [
   { key: "Maghrib", label: "المغرب", icon: "weather-sunset-down" },
   { key: "Isha", label: "العشاء", icon: "weather-night" },
 ];
-
-type Timings = Record<PrayerKey, string>;
 
 type HijriDate = { day: string; monthAr: string; year: string; weekdayAr: string };
 
@@ -36,13 +36,6 @@ function toArabicDigits(value: string | number): string {
   return String(value).replace(/[0-9]/g, (d) => "٠١٢٣٤٥٦٧٨٩"[Number(d)]);
 }
 
-function parseTimeToDate(time: string, base: Date): Date {
-  const [hh, mm] = time.split(":").map((v) => parseInt(v, 10));
-  const d = new Date(base);
-  d.setHours(hh || 0, mm || 0, 0, 0);
-  return d;
-}
-
 function formatCountdown(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(totalSec / 3600);
@@ -51,191 +44,187 @@ function formatCountdown(ms: number): string {
   return `${toArabicDigits(h)}:${toArabicDigits(String(m).padStart(2, "0"))}:${toArabicDigits(String(s).padStart(2, "0"))}`;
 }
 
-async function scheduleTodayAdhanNotifications(timings: Timings) {
-  if (Platform.OS === "web") return;
-  try {
-    const permission = await Notifications.requestPermissionsAsync();
+let pendingSchedule = Promise.resolve();
+function scheduleAdhan(days: Timings[], enabled: AdhanPrayer[]) {
+  if (Platform.OS !== "android") return Promise.resolve();
+  const update = async () => {
+    const prior = await Notifications.getAllScheduledNotificationsAsync();
+    await Promise.all(prior.filter((n) => n.identifier.startsWith(ADHAN_ID) ||
+      (n.content.body === "تقبل الله طاعتكم." && n.content.title?.startsWith("حان الآن وقت صلاة ")))
+      .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier)));
+    if (!enabled.length || !days.length) return;
+    const permission = await Notifications.getPermissionsAsync();
     if (!permission.granted) return;
-    await Notifications.cancelAllScheduledNotificationsAsync();
-    const now = new Date();
-    for (const { key, label } of PRAYER_LABELS) {
-      if (key === "Sunrise") continue;
-      const when = parseTimeToDate(timings[key], now);
-      if (when.getTime() <= now.getTime()) continue;
+    await Notifications.setNotificationChannelAsync(ADHAN_CHANNEL, { name: "تنبيهات الأذان", importance: Notifications.AndroidImportance.HIGH, sound: "adhan.wav" });
+    for (const times of days) for (const key of enabled) {
+      const label = PRAYER_LABELS.find((p) => p.key === key)?.label;
+      const time = new Date(times[key]);
+      if (time.getTime() <= Date.now()) continue;
       await Notifications.scheduleNotificationAsync({
-        content: {
-          title: `حان الآن وقت صلاة ${label}`,
-          body: "تقبل الله طاعتكم.",
-          sound: true,
-        },
-        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: when },
+        identifier: `${ADHAN_ID}${key}:${time.toISOString()}`,
+        content: { title: `حان الآن وقت صلاة ${label}`, sound: "adhan.wav", data: { kind: "adhan" } },
+        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: time, channelId: ADHAN_CHANNEL },
       });
     }
-  } catch {
-    // Notifications are best-effort
-  }
+  };
+  const run = pendingSchedule.then(update);
+  pendingSchedule = run.catch(() => {});
+  return run;
+}
+
+if (Platform.OS === "android") Notifications.setNotificationHandler({
+  handleNotification: async (notification) => {
+    const isAdhan = notification.request.content.data?.kind === "adhan";
+    return { shouldShowBanner: isAdhan, shouldShowList: isAdhan, shouldPlaySound: isAdhan, shouldSetBadge: false };
+  },
+});
+
+async function fetchDay(place: Place, stamp: string, signal: AbortSignal) {
+  const params = placeQuery(place);
+  params.set("iso8601", "true");
+  const res = await fetch(`https://api.aladhan.com/v1/${"city" in place ? "timingsByCity" : "timings"}/${stamp}?${params}`, { signal });
+  const json = await res.json();
+  if (!res.ok || json?.code !== 200 || typeof json.data?.meta?.timezone !== "string") throw new Error("timings");
+  return { timings: validateTimings(json.data.timings), zone: json.data.meta.timezone as string, date: json.data.date };
 }
 
 export default function PrayerScreen() {
   const router = useRouter();
-  const [locationLabel, setLocationLabel] = useState<string>(DEFAULT_LOCATION.label);
-  const [coords, setCoords] = useState<{ latitude: number; longitude: number }>({
-    latitude: DEFAULT_LOCATION.latitude,
-    longitude: DEFAULT_LOCATION.longitude,
-  });
-  const [timings, setTimings] = useState<Timings | null>(null);
-  const [hijri, setHijri] = useState<HijriDate | null>(null);
-  const [gregorianLine, setGregorianLine] = useState<string>("");
+  const [place, setPlace] = useState<Place | null>(null);
+  const [manual, setManual] = useState(false);
+  const [country, setCountry] = useState("");
+  const [city, setCity] = useState("");
+  const [zone, setZone] = useState(FALLBACK_ZONE);
+  const [day, setDay] = useState<Awaited<ReturnType<typeof fetchDay>> | null>(null);
+  const [tomorrow, setTomorrow] = useState<Timings | null>(null);
+  const [readyPlace, setReadyPlace] = useState<Place | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(Date.now());
-  const [adhanEnabled, setAdhanEnabled] = useState(false);
+  const [enabled, setEnabled] = useState<AdhanPrayer[] | null>(null);
+  const [refreshCount, refresh] = useState(0);
+  const timings = readyPlace === place ? day?.timings : undefined;
+  const dateStamp = datesInZone(new Date(nowTick), zone).stamp;
+  const locationLabel = !place ? "" : "city" in place ? `${place.city}، ${place.country}` : place.label;
+  const h = day?.date?.hijri;
+  const g = day?.date?.gregorian;
+  const hijri: HijriDate | null = h ? { day: String(h.day), monthAr: h.month?.ar ?? "", year: String(h.year), weekdayAr: h.weekday?.ar ?? "" } : null;
+  const gregorianLine = g ? `${g.weekday?.en ?? ""} ${g.day ?? ""} ${g.month?.en ?? ""} ${g.year ?? ""} م` : "";
   const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
   const [calendarOffset, setCalendarOffset] = useState(0); // months from today
   const [firstWeekday, setFirstWeekday] = useState(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
+  const locationRequest = useRef(0);
+  const useDevice = useCallback(async () => {
+    const request = ++locationRequest.current;
+    setManual(false);
+    setPlace(DEFAULT_PLACE);
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      if (!permission.granted) return;
+      const { coords } = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      if (request !== locationRequest.current) return;
+      setPlace({ latitude: coords.latitude, longitude: coords.longitude, label: "موقع الجهاز" });
+    } catch { /* labelled Buraydah fallback */ }
   }, []);
 
-  // Countdown ticker
   useEffect(() => {
+    const start = ++locationRequest.current;
+    void AsyncStorage.getItem(LOCATION_KEY).then((raw) => {
+      if (start !== locationRequest.current) return;
+      let saved: { country?: string; city?: string } = {};
+      try { saved = JSON.parse(raw ?? '{}') ?? {}; } catch { /* use location */ }
+      if (saved.country && saved.city) {
+        setPlace({ country: saved.country, city: saved.city });
+        setCity(saved.city); setCountry(saved.country); setManual(true);
+      } else void useDevice();
+    }).catch(() => { if (start === locationRequest.current) void useDevice(); });
+    void AsyncStorage.getItem(ADHAN_PREF_KEY).then((raw) => setEnabled(parseAdhanPreference(raw))).catch(() => setEnabled([]));
     const timer = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+    const sub = AppState.addEventListener("change", (state) => { if (state === "active") refresh((x) => x + 1); });
+    return () => { ++locationRequest.current; clearInterval(timer); sub.remove(); };
+  }, [useDevice]);
 
-  // Resolve device location
   useEffect(() => {
+    if (!place) return;
+    const ctrl = new AbortController();
+    setLoadError(null);
     void (async () => {
+      let fetchedToday = false;
       try {
-        const permission = await Location.requestForegroundPermissionsAsync();
-        if (!permission.granted) return;
-        const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-        if (!mountedRef.current) return;
-        setCoords({ latitude: position.coords.latitude, longitude: position.coords.longitude });
-        try {
-          const places = await Location.reverseGeocodeAsync(position.coords);
-          const city = places?.[0]?.city || places?.[0]?.region || "";
-          if (mountedRef.current && city) setLocationLabel(city);
-          else if (mountedRef.current) setLocationLabel("موقعك الحالي");
-        } catch {
-          if (mountedRef.current) setLocationLabel("موقعك الحالي");
-        }
+        const first = await fetchDay(place, dateStamp, ctrl.signal);
+        const now = new Date();
+        const local = datesInZone(now, first.zone);
+        const today = local.stamp === dateStamp ? first : await fetchDay(place, local.stamp, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        fetchedToday = true;
+        setZone(today.zone); setDay(today); setTomorrow(null); setReadyPlace(place);
+        const next = await fetchDay(place, datesInZone(now, today.zone, 1).stamp, ctrl.signal);
+        if (!ctrl.signal.aborted) setTomorrow(next.timings);
       } catch {
-        // keep default location
+        if (!ctrl.signal.aborted && !fetchedToday) setLoadError("تعذر جلب المواقيت. راجع اسم المدينة والبلد واتصال الإنترنت.");
       }
     })();
-  }, []);
+    return () => ctrl.abort();
+    // dateStamp changes only at midnight for the selected location.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [place, dateStamp, refreshCount]);
 
-  // Load today's timings
   useEffect(() => {
-    void (async () => {
-      setLoadError(null);
-      try {
-        const today = new Date();
-        const stamp = `${String(today.getDate()).padStart(2, "0")}-${String(today.getMonth() + 1).padStart(2, "0")}-${today.getFullYear()}`;
-        const url = `https://api.aladhan.com/v1/timings/${stamp}?latitude=${coords.latitude}&longitude=${coords.longitude}&method=${METHOD}`;
-        const response = await fetch(url);
-        const json = await response.json();
-        if (!mountedRef.current) return;
-        if (json?.code !== 200 || !json?.data?.timings) throw new Error("bad_response");
-        const t = json.data.timings;
-        const clean: Timings = {
-          Fajr: String(t.Fajr).slice(0, 5),
-          Sunrise: String(t.Sunrise).slice(0, 5),
-          Dhuhr: String(t.Dhuhr).slice(0, 5),
-          Asr: String(t.Asr).slice(0, 5),
-          Maghrib: String(t.Maghrib).slice(0, 5),
-          Isha: String(t.Isha).slice(0, 5),
-        };
-        setTimings(clean);
-        const h = json.data.date?.hijri;
-        if (h) {
-          setHijri({ day: String(h.day), monthAr: h.month?.ar ?? "", year: String(h.year), weekdayAr: h.weekday?.ar ?? "" });
-        }
-        const g = json.data.date?.gregorian;
-        if (g) {
-          setGregorianLine(`${g.weekday?.en ?? ""} ${g.day ?? ""} ${g.month?.en ?? ""} ${g.year ?? ""} م`);
-        }
-        const pref = await AsyncStorage.getItem(ADHAN_PREF_KEY);
-        if (pref === "on" && Platform.OS !== "web") {
-          setAdhanEnabled(true);
-          void scheduleTodayAdhanNotifications(clean);
-        }
-      } catch {
-        if (mountedRef.current) setLoadError("تعذر جلب مواقيت الصلاة. تحقق من الاتصال بالإنترنت.");
-      }
-    })();
-  }, [coords]);
+    if (!enabled || (!timings && !readyPlace && enabled.length)) return;
+    void scheduleAdhan(timings ? tomorrow ? [timings, tomorrow] : [timings] : [], enabled)
+      .catch(() => setScheduleError("تعذرت جدولة التنبيهات. راجع إعدادات الإشعارات في  الجهاز."));
+  }, [timings, tomorrow, enabled, readyPlace]);
 
-  // Load the Hijri/Gregorian month calendar
   useEffect(() => {
-    void (async () => {
-      try {
-        const base = new Date();
-        base.setDate(1);
-        base.setMonth(base.getMonth() + calendarOffset);
-        const month = base.getMonth() + 1;
-        const year = base.getFullYear();
-        const url = `https://api.aladhan.com/v1/gToHCalendar/${String(month).padStart(2, "0")}/${year}?latitude=${coords.latitude}&longitude=${coords.longitude}&method=${METHOD}`;
-        const response = await fetch(url);
-        const json = await response.json();
-        if (!mountedRef.current) return;
-        const rows = Array.isArray(json?.data) ? json.data : [];
-        const today = new Date();
-        const days: CalendarDay[] = rows.map((row: any) => ({
-          gregDay: parseInt(row?.gregorian?.day ?? "0", 10),
-          hijriDay: String(row?.hijri?.day ?? ""),
-          isToday:
-            calendarOffset === 0 &&
-            parseInt(row?.gregorian?.day ?? "0", 10) === today.getDate(),
-        }));
-        setCalendarDays(days);
-        // JS getDay(): 0=Sunday .. 6=Saturday. Arabic week starts Saturday.
-        setFirstWeekday((base.getDay() + 1) % 7);
-      } catch {
-        setCalendarDays([]);
-      }
-    })();
-  }, [coords, calendarOffset]);
+    if (!place) return;
+    const ctrl = new AbortController();
+    const date = datesInZone(new Date(), zone).date;
+    date.setUTCDate(1); date.setUTCMonth(date.getUTCMonth() + calendarOffset);
+    const path = "city" in place ? "calendarByCity" : "calendar";
+    const url = `https://api.aladhan.com/v1/${path}/${date.getUTCFullYear()}/${date.getUTCMonth() + 1}?${placeQuery(place)}`;
+    void fetch(url, { signal: ctrl.signal }).then((r) => r.json()).then((json) => {
+      if (ctrl.signal.aborted) return;
+      const rows = Array.isArray(json?.data) ? json.data : [];
+      const currentDay = datesInZone(new Date(), zone).day;
+      setFirstWeekday((date.getUTCDay() + 1) % 7);
+      setCalendarDays(rows.map((row: any) => ({ gregDay: Number(row?.date?.gregorian?.day), hijriDay: String(row?.date?.hijri?.day ?? ""), isToday: calendarOffset === 0 && Number(row?.date?.gregorian?.day) === currentDay })));
+    }).catch(() => { if (!ctrl.signal.aborted) setCalendarDays([]); });
+    return () => ctrl.abort();
+  }, [place, zone, calendarOffset, dateStamp]);
 
   const nextPrayer = useMemo(() => {
     if (!timings) return null;
-    const now = new Date(nowTick);
     for (const { key, label } of PRAYER_LABELS) {
-      const when = parseTimeToDate(timings[key], now);
-      if (when.getTime() > now.getTime()) return { label, when };
+      if (key !== "Sunrise" && Date.parse(timings[key]) > nowTick) return { label, when: new Date(timings[key]) };
     }
-    // After Isha: next is tomorrow's Fajr
-    const fajr = parseTimeToDate(timings.Fajr, now);
-    fajr.setDate(fajr.getDate() + 1);
-    return { label: "الفجر", when: fajr };
-  }, [timings, nowTick]);
+    return tomorrow ? { label: "الفجر", when: new Date(tomorrow.Fajr) } : null;
+  }, [timings, tomorrow, nowTick]);
 
-  const toggleAdhan = async (value: boolean) => {
-    setAdhanEnabled(value);
-    await AsyncStorage.setItem(ADHAN_PREF_KEY, value ? "on" : "off");
-    if (value && timings) {
-      await scheduleTodayAdhanNotifications(timings);
-    } else if (!value && Platform.OS !== "web") {
-      try {
-        await Notifications.cancelAllScheduledNotificationsAsync();
-      } catch {
-        // ignore
+  const toggleAdhan = async (key: AdhanPrayer, value: boolean) => {
+    setScheduleError(null);
+    try {
+      if (value) {
+        await Notifications.setNotificationChannelAsync(ADHAN_CHANNEL, { name: "تنبيهات الأذان", importance: Notifications.AndroidImportance.HIGH, sound: "adhan.wav" });
+        if (!(await Notifications.requestPermissionsAsync()).granted) {
+          setScheduleError("اسمح بالإشعارات في إعدادات الجهاز لتشغيل الأذان.");
+          return;
+        }
       }
-    }
+      setEnabled((prev) => {
+        const next = value ? ADHAN_PRAYERS.filter((p) => p === key || prev?.includes(p)) : (prev ?? []).filter((p) => p !== key);
+        void AsyncStorage.setItem(ADHAN_PREF_KEY, JSON.stringify(next)).catch(() => setScheduleError("تعذر حفظ إعداد التنبيه."));
+        return next;
+      });
+    } catch { setScheduleError("تعذر حفظ إعداد التنبيه."); }
   };
 
   const calendarTitle = useMemo(() => {
-    const base = new Date();
-    base.setDate(1);
-    base.setMonth(base.getMonth() + calendarOffset);
+    const base = datesInZone(new Date(), zone).date;
+    base.setUTCDate(1);
+    base.setUTCMonth(base.getUTCMonth() + calendarOffset);
     const names = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
-    return `${names[base.getMonth()]} ${toArabicDigits(base.getFullYear())}`;
-  }, [calendarOffset]);
+    return `${names[base.getUTCMonth()]} ${toArabicDigits(base.getUTCFullYear())}`;
+  }, [calendarOffset, zone, dateStamp]);
 
   return (
     <AppScreen>
@@ -253,6 +242,23 @@ export default function PrayerScreen() {
           <MaterialCommunityIcons name="map-marker-outline" size={18} color={palette.gold} />
           <Text style={styles.locationText}>{locationLabel}</Text>
         </View>
+
+        <View style={styles.adhanCard}>
+          <Pressable onPress={() => setManual((x) => !x)} accessibilityRole="button"><Text style={styles.adhanTitle}>اختيار البلد والمدينة</Text></Pressable>
+          <Pressable onPress={() => { void AsyncStorage.removeItem(LOCATION_KEY).catch(() => {}); void useDevice(); }} accessibilityRole="button"><Text style={styles.adhanTitle}>استخدم موقع الجهاز</Text></Pressable>
+        </View>
+        {manual ? <View style={styles.manualCard}>
+          <TextInput style={styles.field} value={country} onChangeText={setCountry} placeholder="البلد" accessibilityLabel="البلد" maxLength={80} />
+          <TextInput style={styles.field} value={city} onChangeText={setCity} placeholder="المدينة" accessibilityLabel="المدينة" maxLength={80} />
+          <Pressable disabled={!country.trim() || !city.trim()} onPress={() => {
+            ++locationRequest.current;
+            const next = { country: country.trim(), city: city.trim() };
+            void AsyncStorage.setItem(LOCATION_KEY, JSON.stringify(next)).catch(() => {});
+            setPlace(next);
+          }} accessibilityRole="button"><Text style={styles.adhanTitle}>عرض المواقيت</Text></Pressable>
+        </View> : null}
+        {Platform.OS === "android" ? <Text style={[styles.adhanNote, { marginHorizontal: 20 }]} onPress={() => void Linking.openURL("https://commons.wikimedia.org/wiki/File:Azan.ogg")}>تسجيل الأذان: Andrewler، ترخيص CC BY-SA 4.0، تحويل إلى WAV.</Text> : null}
+        {scheduleError ? <FeedbackPanel title="تنبيهات الأذان" message={scheduleError} /> : null}
 
         {loadError ? <FeedbackPanel title="تعذر التحميل" message={loadError} /> : null}
 
@@ -284,21 +290,14 @@ export default function PrayerScreen() {
                       <MaterialCommunityIcons name={icon as any} size={18} color={isNext ? palette.gold : palette.green} />
                       <Text style={[styles.timeLabel, isNext && styles.timeLabelNext]}>{label}</Text>
                     </View>
-                    <Text style={[styles.timeValue, isNext && styles.timeLabelNext]}>{toArabicDigits(timings[key])}</Text>
+                    {Platform.OS === "android" && key !== "Sunrise" ? <Switch accessibilityLabel={`أذان ${label}`} value={enabled?.includes(key) ?? false} onValueChange={(v) => void toggleAdhan(key, v)} disabled={enabled === null} /> : null}
+                    <Text style={[styles.timeValue, isNext && styles.timeLabelNext]}>{toArabicDigits(timings[key].slice(11,16))}</Text>
                   </View>
                 );
               })}
             </View>
 
-            {Platform.OS !== "web" ? (
-              <View style={styles.adhanCard}>
-                <View style={{ flex: 1, alignItems: "flex-end" }}>
-                  <Text style={styles.adhanTitle}>تنبيهات الأذان</Text>
-                  <Text style={styles.adhanNote}>إشعار عند دخول وقت كل صلاة. تُجدد التنبيهات عند فتح التطبيق.</Text>
-                </View>
-                <Switch value={adhanEnabled} onValueChange={(v) => void toggleAdhan(v)} trackColor={{ true: palette.green, false: "#c9c9c9" }} thumbColor={palette.white} />
-              </View>
-            ) : null}
+            <Text style={[styles.adhanNote, { marginHorizontal: 20 }]}>{Platform.OS === "android" ? "اضبط تنبيه كل صلاة على حدة. تُجدول مواقيت اليوم والغد عند فتح شاشة الصلاة. يعتمد سماع الأذان على إعدادات الجهاز." : "المواقيت والتقويم متاحان في المتصفح. تنبيهات الأذان في الخلفية ليست متاحة هنا."}</Text>
 
             <View style={styles.calendarCard}>
               <View style={styles.calendarHeader}>
@@ -375,6 +374,8 @@ const styles = StyleSheet.create({
   timeLabelNext: { color: palette.white },
   timeValue: { color: palette.green, fontSize: 15, fontWeight: "900" },
   adhanCard: { flexDirection: "row-reverse", alignItems: "center", gap: 12, marginHorizontal: 18, marginTop: 10, padding: 14, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: radius.card },
+  manualCard: { marginHorizontal: 18, gap: 8, padding: 12, alignItems: "stretch" },
+  field: { borderWidth: 1, borderColor: palette.border, borderRadius: 8, padding: 10, textAlign: "right", backgroundColor: palette.surface, color: palette.ink },
   adhanTitle: { color: palette.ink, fontSize: 14, fontWeight: "900", textAlign: "right" },
   adhanNote: { color: palette.muted, fontSize: 11, marginTop: 4, textAlign: "right", lineHeight: 18 },
   calendarCard: { marginHorizontal: 18, marginTop: 10, padding: 12, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: radius.card },

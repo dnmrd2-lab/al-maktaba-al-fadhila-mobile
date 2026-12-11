@@ -17,7 +17,7 @@ const config: ExpoConfig = {
   name: "تطبيق فضيلة الشيخ عبدالله بن إبراهيم بن عثمان القرعاوي إمام الجامع الكبير (جامع خادم الحرمين الشريفين ببريدة)",
   owner: "dnmrd2s-team",
   slug: "al-qaraawi-library",
-  version: "1.2.6",
+  version: "1.3.0",
   orientation: "default",
   icon: "./assets/images/icon.png",
   scheme: "fadhila-library",
@@ -35,6 +35,8 @@ const config: ExpoConfig = {
       backgroundImage: "./assets/images/android-icon-background.png",
     },
     package: "com.fadhila.library.mobile",
+    versionCode: 10,
+    permissions: ["android.permission.SCHEDULE_EXACT_ALARM"],
     edgeToEdgeEnabled: true,
     predictiveBackGestureEnabled: false,
   },
@@ -48,6 +50,7 @@ const config: ExpoConfig = {
     "expo-router",
     ["expo-secure-store", { configureAndroidBackup: true }],
     ["expo-document-picker", {}],
+    ["expo-notifications", { sounds: ["./assets/sounds/adhan.wav"] }],
     [
       "expo-splash-screen",
       {

@@ -7,6 +7,7 @@ import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { AppHeader, AppScreen, FeedbackPanel } from "../components/ui";
 import { useApp, type Book } from "../lib/app-context";
+import { collectionFor } from "../lib/library-collection";
 import { getMediaKind, type MediaKind } from "../lib/media-utils";
 import { extractStoragePath } from "../lib/book-upload";
 import { supabase } from "../lib/supabase";
@@ -32,7 +33,7 @@ function formatClock(seconds: number): string {
 
 export default function MediaScreen() {
   const router = useRouter();
-  const { play } = useLocalSearchParams<{ play?: string }>();
+  const { play, collection } = useLocalSearchParams<{ play?: string; collection?: string }>();
   const { books, folders, isLoading, canManageBooks, roles, refresh } = useApp();
   const isAdminRole = roles.includes("admin");
 
@@ -207,7 +208,7 @@ export default function MediaScreen() {
   return (
     <AppScreen>
       <FlatList
-        data={items}
+        data={collection === "sheikh" || collection === "varied" ? items.filter((item) => collectionFor(item.book.author) === collection) : items}
         keyExtractor={(item) => item.book.id}
         contentContainerStyle={styles.list}
         ListHeaderComponent={
@@ -217,7 +218,7 @@ export default function MediaScreen() {
                 <MaterialCommunityIcons name="arrow-right" size={20} color={palette.greenDark} />
               </Pressable>
               <View style={{ flex: 1 }}>
-                <AppHeader eyebrow="استمع وشاهد" title="الصوتيات والمرئيات" subtitle="دروس ومحاضرات صوتية ومرئية بجودة تشغيل عالية." />
+                <AppHeader eyebrow="استمع وشاهد" title="الصوتيات والمرئيات" subtitle={collection === "sheikh" ? "دروس ومحاضرات الشيخ القرعاوي" : collection === "varied" ? "دروس ومحاضرات المكتبة المنوّعة" : "دروس ومحاضرات صوتية ومرئية"} />
               </View>
             </View>
             {canManageBooks ? (
